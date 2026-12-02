@@ -40,6 +40,10 @@ say "۱/۸ نصب بسته‌ها (چند دقیقه)"
 apt-get update -qq
 apt-get install -y -qq nginx mariadb-server php-fpm php-cli php-mysql php-curl php-mbstring php-xml php-zip \
   certbot python3-certbot-nginx ufw fail2ban unzip curl openssl cron unattended-upgrades dnsutils >/dev/null
+# خواندن خودکار چک (اختیاری؛ اگر نصب نشد بقیهٔ کار ادامه پیدا می‌کند)
+if ! command -v tesseract >/dev/null 2>&1 || ! tesseract --list-langs 2>/dev/null | grep -qx fas; then
+  timeout 600 apt-get install -y -qq tesseract-ocr tesseract-ocr-fas tesseract-ocr-eng >/dev/null 2>&1 && echo "✓ خوانش خودکار چک (OCR)" || echo "⚠ نصب خوانش چک انجام نشد؛ بعداً دوباره tazmin-update بزن"
+fi
 PHPV=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
 SOCK=/run/php/php${PHPV}-fpm.sock
 ok "PHP $PHPV"
