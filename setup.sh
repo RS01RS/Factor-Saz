@@ -340,12 +340,58 @@ echo "== گواهی SSL =="; echo | openssl s_client -servername "$D" -connect "
 echo "== دسترسی به گیت‌هاب (برای به‌روزرسانی) =="; for u in https://api.github.com https://raw.githubusercontent.com https://cdn.jsdelivr.net; do echo "$(curl -s -o /dev/null -m 12 -w '%{http_code}' $u)  $u"; done
 echo "== آخرین خطاهای وب‌سرور و PHP =="; sudo tail -n 8 /var/log/nginx/error.log 2>/dev/null; sudo sh -c 'tail -n 8 /var/log/php*-fpm.log' 2>/dev/null
 CHK
+cat > /usr/local/bin/tazmin-backup <<'BK'
+#!/usr/bin/env bash
+# پشتیبان کامل سرور برای انتقال یا بازگردانی: دیتابیس + config.php + کلیدها + فایل‌ها، رمزدار
+# استفاده: sudo tazmin-backup            (فایل در /root ساخته می‌شود)
+#          sudo tazmin-backup /مسیر/دلخواه
+set -e; [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+APP=/var/www/tazmin; OUT=${1:-/root}; TS=$(date +%Y%m%d-%H%M); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+read -r -s -p "یک رمز برای این پشتیبان بگذار (حداقل ۸ حرف): " P1 </dev/tty; echo; read -r -s -p "تکرار رمز: " P2 </dev/tty; echo
+[ "$P1" = "$P2" ] && [ ${#P1} -ge 8 ] || { echo "✗ رمزها یکی نیستند یا کوتاه است"; exit 1; }
+echo "⏳ پشتیبان دیتابیس…"; mysqldump --single-transaction --routines --triggers --default-character-set=utf8mb4 tazmin > "$T/db.sql"
+echo "⏳ فایل‌ها، تنظیمات و کلیدها…"; cd "$APP"
+L=""; for f in tazmin_app/config.php tazmin_app/keys tazmin_app/storage tazmin_app/.domain tazmin_app/.domains tazmin_app/.panel tazmin_app/.gh_token; do [ -e "$f" ] && L="$L $f"; done
+tar czf "$T/files.tgz" $L
+echo "tazmin-full v1 $(date -u +%FT%TZ) $(hostname)" > "$T/INFO"
+tar czf "$T/all.tgz" -C "$T" INFO db.sql files.tgz
+printf '%s' "$P1" > "$T/p"; chmod 600 "$T/p"; F="$OUT/tazmin-full-$TS.enc"
+openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$T/all.tgz" -out "$F" -pass file:"$T/p"; chmod 600 "$F"
+echo "✓ آماده شد: $F  ($(du -h "$F" | cut -f1))"
+echo "   این فایل را از سرور بردار (مثلاً با WinSCP) و جای امن نگه دار. رمزش را فراموش نکن؛ بدون رمز باز نمی‌شود."
+BK
+cat > /usr/local/bin/tazmin-restore <<'RS'
+#!/usr/bin/env bash
+# بازگردانی پشتیبان کامل روی سرور تازه (اول setup.sh را اجرا کن، بعد این را)
+# استفاده: sudo tazmin-restore /root/tazmin-full-XXXX.enc
+set -e; [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+F="$1"; [ -s "$F" ] || { echo "استفاده: sudo tazmin-restore /مسیر/tazmin-full-....enc"; exit 1; }
+APP=/var/www/tazmin; [ -d "$APP/tazmin_app" ] || { echo "✗ اول برنامه را با setup.sh نصب کن"; exit 1; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+read -r -s -p "رمز پشتیبان: " PW </dev/tty; echo; printf '%s' "$PW" > "$T/p"; chmod 600 "$T/p"
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$F" -out "$T/all.tgz" -pass file:"$T/p" 2>/dev/null || { echo "✗ رمز اشتباه است یا فایل خراب است"; exit 1; }
+tar xzf "$T/all.tgz" -C "$T"; grep -q '^tazmin-full' "$T/INFO" || { echo "✗ این فایل پشتیبان کامل تضمین تراز نیست"; exit 1; }
+echo "پشتیبان: $(cat "$T/INFO")"; read -r -p "اطلاعات فعلی این سرور با پشتیبان جایگزین شود؟ (yes/no) " OK </dev/tty; [ "$OK" = "yes" ] || { echo "لغو شد"; exit 1; }
+echo "⏳ فایل‌ها و تنظیمات…"; cp -a "$APP/tazmin_app/config.php" "$T/config.new.php" 2>/dev/null || true
+tar xzf "$T/files.tgz" -C "$APP"
+DBP=$(php -r '$c=require "/var/www/tazmin/tazmin_app/config.php"; echo $c["db"]["pass"]??"";')
+echo "⏳ دیتابیس…"
+mysql -e "DROP DATABASE IF EXISTS tazmin; CREATE DATABASE tazmin CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          CREATE USER IF NOT EXISTS 'tazmin'@'localhost' IDENTIFIED BY '$DBP'; ALTER USER 'tazmin'@'localhost' IDENTIFIED BY '$DBP';
+          GRANT ALL ON tazmin.* TO 'tazmin'@'localhost'; FLUSH PRIVILEGES;"
+mysql --default-character-set=utf8mb4 tazmin < "$T/db.sql"
+chown -R www-data:www-data "$APP/tazmin_app"; chmod 600 "$APP/tazmin_app/config.php"; [ -d "$APP/tazmin_app/keys" ] && chmod 700 "$APP/tazmin_app/keys" && chmod 600 "$APP/tazmin_app/keys/"*
+systemctl reload nginx 2>/dev/null || true; for s in $(systemctl list-units --type=service --all | grep -o 'php[0-9.]*-fpm' | sort -u); do systemctl restart "$s"; done
+echo "✓ بازگردانی تمام شد."
+D=$(cat $APP/tazmin_app/.domain 2>/dev/null); echo "   حالا رکورد A دامنه‌ها را به IP این سرور بده و بزن:  sudo tazmin-ssl ${D:-api.tazmintaraz.ir}"
+echo "   و اگر چند دامنه داری:  sudo tazmin-domains"
+RS
 cat > /usr/local/bin/tazmin-logs <<'LG'
 #!/usr/bin/env bash
 # نمایش زندهٔ خطاها (Ctrl+C برای خروج)
 sudo sh -c 'tail -f /var/log/nginx/error.log /var/log/php*-fpm.log'
 LG
-chmod 755 /usr/local/bin/tazmin-admin-pass /usr/local/bin/tazmin-info /usr/local/bin/tazmin-check /usr/local/bin/tazmin-logs
+chmod 755 /usr/local/bin/tazmin-admin-pass /usr/local/bin/tazmin-info /usr/local/bin/tazmin-check /usr/local/bin/tazmin-logs /usr/local/bin/tazmin-backup /usr/local/bin/tazmin-restore
 cat > /usr/local/bin/tazmin-deploy-key <<'DK'
 #!/usr/bin/env bash
 # کلید «مسیر دوم به‌روزرسانی»: GitHub Actions فایل‌ها را مستقیم به همین سرور می‌فرستد (وقتی سرور به گیت‌هاب نمی‌رسد)
