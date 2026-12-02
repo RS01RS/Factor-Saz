@@ -1,0 +1,26 @@
+{
+  "identifier": "remote-hw",
+  "description": "سخت‌افزار صندوق برای صفحهٔ برنامه روی سرور",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "https://app.tazmintaraz.ir",
+      "https://app.tazminhesabdari.ir",
+      "https://app.taraztazmin.ir",
+      "https://tazmintaraz.ir",
+      "https://tazminhesabdari.ir",
+      "https://taraztazmin.ir",
+      "https://app.tazmintaraz.ir/*",
+      "https://app.tazminhesabdari.ir/*",
+      "https://app.taraztazmin.ir/*",
+      "https://tazmintaraz.ir/*",
+      "https://tazminhesabdari.ir/*",
+      "https://taraztazmin.ir/*"
+    ]
+  },
+  "permissions": [
+    "core:default"
+  ]
+}

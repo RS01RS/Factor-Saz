@@ -3,22 +3,48 @@
   "productName": "Tazmin Taraz",
   "version": "1.0.0",
   "identifier": "ir.tazmintaraz.app",
-  "build": { "frontendDist": "../dist" },
+  "build": {
+    "frontendDist": "../dist"
+  },
   "app": {
     "windows": [
-      { "label": "main", "title": "تضمین تراز", "width": 1280, "height": 820, "minWidth": 380, "minHeight": 560, "center": true, "url": "index.html" }
+      {
+        "label": "main",
+        "title": "تضمین تراز",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 380,
+        "minHeight": 560,
+        "center": true,
+        "url": "index.html",
+        "maximized": true
+      }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": null
+    },
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "Tazmin Taraz",
     "shortDescription": "سیستم حسابداری یکپارچه",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }
