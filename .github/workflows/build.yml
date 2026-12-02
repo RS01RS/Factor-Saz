@@ -40,6 +40,13 @@ jobs:
           for w in Regular Medium Bold ExtraBold; do f=$(find x -name "Vazirmatn-$w.woff2" | grep -v -i "variable\|UI\|RD\|FD" | head -1); [ -n "$f" ] && cp "$f" "$V/"; done
           ls -la "$V"
 
+      # زبان‌های خواندن متن عکس (فارسی + انگلیسی) برای کار بدون اینترنت روی گوشی
+      - name: Bundle offline OCR data
+        run: |
+          D="$SRC/app/src/main/assets/tessdata"; mkdir -p "$D"
+          for l in fas eng; do curl -fsSL --retry 3 -o "$D/$l.traineddata" "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$l.traineddata" || rm -f "$D/$l.traineddata"; done
+          ls -la "$D"
+
       # فونت‌های فارسی آزاد (OFL) برای فاکتور — فقط فونت‌هایی که حروف فارسی کامل دارند
       - name: Bundle Persian fonts
         run: |
@@ -77,7 +84,7 @@ jobs:
           cp "$SRC/app/build/outputs/apk/release/app-release.apk" Factor-Saz.apk
           cp "$SRC/app/build/outputs/bundle/release/app-release.aab" Factor-Saz-play.aab
           # نسخهٔ وب: همان صفحه‌ها و فایل‌های برنامه (سرور خودش از شاخهٔ dl برمی‌دارد)
-          (cd "$SRC/app/src/main/assets" && zip -qr -X "$RUNNER_TEMP/web.zip" .)
+          (cd "$SRC/app/src/main/assets" && zip -qr -X "$RUNNER_TEMP/web.zip" . -x "tessdata/*")
           rm -rf "$SRC"
           gh release create "v${{ github.run_number }}" Factor-Saz.apk \
             --title "تضمین تراز v${{ github.run_number }}" \
