@@ -373,7 +373,8 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$F" -out "$T/all.tgz" -pas
 tar xzf "$T/all.tgz" -C "$T"; grep -q '^tazmin-full' "$T/INFO" || { echo "✗ این فایل پشتیبان کامل تضمین تراز نیست"; exit 1; }
 echo "پشتیبان: $(cat "$T/INFO")"; read -r -p "اطلاعات فعلی این سرور با پشتیبان جایگزین شود؟ (yes/no) " OK </dev/tty; [ "$OK" = "yes" ] || { echo "لغو شد"; exit 1; }
 echo "⏳ فایل‌ها و تنظیمات…"; cp -a "$APP/tazmin_app/config.php" "$T/config.new.php" 2>/dev/null || true
-tar xzf "$T/files.tgz" -C "$APP"
+NEWP=$(cat "$APP/tazmin_app/.panel" 2>/dev/null); tar xzf "$T/files.tgz" -C "$APP"; OLDP=$(cat "$APP/tazmin_app/.panel" 2>/dev/null)
+if [ -n "$OLDP" ] && [ "$OLDP" != "$NEWP" ] && [ -f "$APP/public_api/$NEWP/index.php" ]; then mkdir -p "$APP/public_api/$OLDP"; cp "$APP/public_api/$NEWP/index.php" "$APP/public_api/$OLDP/index.php"; rm -rf "$APP/public_api/$NEWP"; fi
 DBP=$(php -r '$c=require "/var/www/tazmin/tazmin_app/config.php"; echo $c["db"]["pass"]??"";')
 echo "⏳ دیتابیس…"
 mysql -e "DROP DATABASE IF EXISTS tazmin; CREATE DATABASE tazmin CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -383,6 +384,7 @@ mysql --default-character-set=utf8mb4 tazmin < "$T/db.sql"
 chown -R www-data:www-data "$APP/tazmin_app"; chmod 600 "$APP/tazmin_app/config.php"; [ -d "$APP/tazmin_app/keys" ] && chmod 700 "$APP/tazmin_app/keys" && chmod 600 "$APP/tazmin_app/keys/"*
 systemctl reload nginx 2>/dev/null || true; for s in $(systemctl list-units --type=service --all | grep -o 'php[0-9.]*-fpm' | sort -u); do systemctl restart "$s"; done
 echo "✓ بازگردانی تمام شد."
+echo "   مهم: یک بار بزن  sudo tazmin-update  تا آدرس پنل و دامنه‌های قبلی در وب‌سرور تنظیم شوند (رمز سورس را می‌پرسد)."
 D=$(cat $APP/tazmin_app/.domain 2>/dev/null); echo "   حالا رکورد A دامنه‌ها را به IP این سرور بده و بزن:  sudo tazmin-ssl ${D:-api.tazmintaraz.ir}"
 echo "   و اگر چند دامنه داری:  sudo tazmin-domains"
 RS
