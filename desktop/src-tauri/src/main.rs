@@ -6,6 +6,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+mod lan;
+
 fn read_all(r: &mut dyn Read, total_ms: u64, idle_ms: u64) -> Vec<u8> {
     let start = Instant::now();
     let mut out = Vec::new();
@@ -115,9 +117,54 @@ fn open_url(url: String) -> Result<(), String> {
     std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---------------- شبکهٔ محلی ----------------
+fn lan_dir() -> std::path::PathBuf { base_dir().join("شبکه") }
+
+#[tauri::command]
+async fn lan_start() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| { lan::start(lan_dir())?; Ok(lan::status()) }).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn lan_stop() -> String { lan::stop(lan_dir()); lan::status() }
+#[tauri::command]
+fn lan_status() -> String { lan::init(lan_dir()); lan::status() }
+#[tauri::command]
+fn lan_users(text: String) -> Result<usize, String> { lan::init(lan_dir()); lan::set_users(&text) }
+#[tauri::command]
+fn lan_cache(name: String, data: String) -> Result<(), String> {
+    lan::init(lan_dir());
+    let b = B64.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    lan::cache_file(&name, &b)
+}
+/// درخواست خود کامپیوتر سرور به سرور شبکه (بدون رمز؛ به عنوان مدیر)
+#[tauri::command]
+async fn lan_req(method: String, path: String, body: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        lan::init(lan_dir());
+        let token = lan::admin_token();
+        let (p, q) = match path.split_once('?') { Some((a, b)) => (a.to_string(), b.to_string()), None => (path.clone(), String::new()) };
+        if !p.starts_with("/lan/") { return Err("bad path".to_string()); }
+        let r = lan::route(&lan::Req { method, path: p, query: q, token, body: body.into_bytes(), ip: "ipc".into() });
+        Ok(format!("{}\n{}", r.code, String::from_utf8_lossy(&r.body)))
+    }).await.map_err(|e| e.to_string())?
+}
+/// این کامپیوتر به سرور شبکهٔ دیگری وصل شود (خالی = حالت اینترنتی)
+#[tauri::command]
+fn lan_client_set(addr: String) -> Result<(), String> {
+    let d = lan_dir(); let _ = std::fs::create_dir_all(&d);
+    if addr.is_empty() { let _ = std::fs::remove_file(d.join("client.txt")); return Ok(()); }
+    if addr.len() > 64 || !addr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return Err("bad addr".into()); }
+    std::fs::write(d.join("client.txt"), addr).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn lan_client_get() -> String { std::fs::read_to_string(lan_dir().join("client.txt")).unwrap_or_default().trim().to_string() }
+
 fn main() {
+    // اگر این کامپیوتر سرور شبکه است، سرور همراه برنامه بالا بیاید (حتی بدون اینترنت)
+    { let d = lan_dir(); if lan::enabled(&d) { let _ = lan::start(d); } }
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial, fs_save, fs_reveal, open_url])
+        .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial, fs_save, fs_reveal, open_url,
+            lan_start, lan_stop, lan_status, lan_users, lan_cache, lan_req, lan_client_set, lan_client_get])
         .run(tauri::generate_context!())
         .expect("error while running Tazmin Taraz");
 }

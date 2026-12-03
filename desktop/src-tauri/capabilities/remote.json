@@ -17,7 +17,11 @@
       "https://app.taraztazmin.ir/*",
       "https://tazmintaraz.ir/*",
       "https://tazminhesabdari.ir/*",
-      "https://taraztazmin.ir/*"
+      "https://taraztazmin.ir/*",
+      "http://127.0.0.1:8787",
+      "http://127.0.0.1:8787/*",
+      "http://localhost:8787",
+      "http://localhost:8787/*"
     ]
   },
   "permissions": [
