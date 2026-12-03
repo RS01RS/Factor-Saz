@@ -1,1 +1,41 @@
-{ "identifier": "default", "windows": ["main"], "permissions": ["core:default"] }
+{
+  "identifier": "default",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-hw-tcp",
+    "allow-hw-serial-list",
+    "allow-hw-serial",
+    "allow-fs-save",
+    "allow-fs-reveal",
+    "allow-open-url",
+    "allow-lan-start",
+    "allow-lan-stop",
+    "allow-lan-status",
+    "allow-lan-users",
+    "allow-lan-users-get",
+    "allow-lan-sessions",
+    "allow-lan-kick",
+    "allow-lan-audit",
+    "allow-lan-settings-get",
+    "allow-lan-settings-set",
+    "allow-lan-backup-now",
+    "allow-lan-key-get",
+    "allow-lan-key-set",
+    "allow-lan-dir-path",
+    "allow-lan-cache",
+    "allow-lan-req",
+    "allow-lan-client-set",
+    "allow-lan-client-get",
+    "allow-ui-info",
+    "allow-ui-status",
+    "allow-ui-put",
+    "allow-ui-commit",
+    "allow-ui-reset",
+    "allow-mig-put",
+    "allow-mig-get",
+    "allow-mig-done"
+  ]
+}
