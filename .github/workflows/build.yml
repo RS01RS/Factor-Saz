@@ -96,11 +96,24 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/dl" && cp Factor-Saz.apk "$RUNNER_TEMP/dl/"
           cp "$RUNNER_TEMP/web.zip" "$RUNNER_TEMP/dl/"
+          # صفحه‌های برنامه به‌صورت فایل جدا (به‌روزرسانی ویندوز از CDN، سبک برای سرور)
+          python3 - "$RUNNER_TEMP/web.zip" "$RUNNER_TEMP/dl/ui" "v${{ github.run_number }}" <<'PY'
+          import sys,zipfile,hashlib,json,os,re
+          z,d,tag=sys.argv[1],sys.argv[2],sys.argv[3];os.makedirs(d,exist_ok=True);files={}
+          with zipfile.ZipFile(z) as f:
+              for n in f.namelist():
+                  if n.endswith('/') or '..' in n or n.startswith('/') or not re.match(r'^[A-Za-z0-9_./\-]{1,120}$',n): continue
+                  if not re.search(r'\.(html|js|css|woff2?|ttf|otf|png|jpe?g|webp|svg|ico|json|txt)$',n,re.I): continue
+                  b=f.read(n);p=os.path.join(d,n);os.makedirs(os.path.dirname(p),exist_ok=True);open(p,'wb').write(b);files[n]=[len(b),hashlib.sha256(b).hexdigest()]
+          json.dump({'tag':tag,'files':dict(sorted(files.items()))},open(os.path.join(d,'manifest.json'),'w'))
+          PY
           printf '{"tag":"v%s","size":%s}\n' "${{ github.run_number }}" "$(stat -c%s Factor-Saz.apk)" > "$RUNNER_TEMP/dl/version.json"
           cd "$RUNNER_TEMP/dl" && git init -q && git checkout -q -b dl
           git -c user.name=github-actions -c user.email=actions@github.com add . && git -c user.name=github-actions -c user.email=actions@github.com commit -qm "v${{ github.run_number }}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" dl
           curl -s "https://purge.jsdelivr.net/gh/${{ github.repository }}@dl/version.json" || true
+          curl -s "https://purge.jsdelivr.net/gh/${{ github.repository }}@dl/ui/manifest.json" || true
+          curl -s "https://purge.jsdelivr.net/gh/${{ github.repository }}@dl/ui/index.html" || true
           curl -s "https://purge.jsdelivr.net/gh/${{ github.repository }}@dl/Factor-Saz.apk" || true
 
       # مسیر دوم: فرستادن مستقیم به سرور خودمان (وقتی سرور ایران به گیت‌هاب نمی‌رسد)

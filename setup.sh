@@ -50,6 +50,24 @@ ok "PHP $PHPV"
 # آپلود عکس در تیکت‌ها و اعلان‌ها
 if [ -d /etc/php/$PHPV/fpm/conf.d ]; then printf 'upload_max_filesize = 8M\npost_max_size = 16M\nmax_file_uploads = 8\nexpose_php = Off\ndisplay_errors = Off\nallow_url_include = Off\nsession.use_strict_mode = 1\n' > /etc/php/$PHPV/fpm/conf.d/99-tazmin.ini; systemctl reload php$PHPV-fpm 2>/dev/null || systemctl restart php$PHPV-fpm 2>/dev/null || true; fi
 
+# آماده برای بار زیاد: تنظیم خودکار PHP-FPM و MariaDB بر اساس RAM سرور
+RAM=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)
+MC=$(( (RAM - 600) / 45 )); [ $MC -lt 10 ] && MC=10; [ $MC -gt 300 ] && MC=300
+if [ -d /etc/php/$PHPV/fpm/pool.d ]; then
+  NEWP=$(printf '[www]\npm = dynamic\npm.max_children = %s\npm.start_servers = %s\npm.min_spare_servers = %s\npm.max_spare_servers = %s\npm.max_requests = 1000\n' $MC $((MC/5+2)) $((MC/10+1)) $((MC/4+2)))
+  if [ "$(cat /etc/php/$PHPV/fpm/pool.d/zz-tazmin.conf 2>/dev/null)" != "$NEWP" ]; then echo "$NEWP" > /etc/php/$PHPV/fpm/pool.d/zz-tazmin.conf; php-fpm$PHPV -t >/dev/null 2>&1 && systemctl reload php$PHPV-fpm 2>/dev/null || rm -f /etc/php/$PHPV/fpm/pool.d/zz-tazmin.conf; fi
+fi
+if [ -d /etc/mysql/mariadb.conf.d ]; then
+  BP=$(( RAM * 35 / 100 )); [ $BP -lt 128 ] && BP=128
+  NEWM=$(printf '[mysqld]\ninnodb_buffer_pool_size = %sM\nmax_connections = %s\ninnodb_flush_log_at_trx_commit = 2\n' $BP $((MC + 60)))
+  if [ "$(cat /etc/mysql/mariadb.conf.d/99-tazmin.cnf 2>/dev/null)" != "$NEWM" ]; then echo "$NEWM" > /etc/mysql/mariadb.conf.d/99-tazmin.cnf; systemctl restart mariadb 2>/dev/null || systemctl restart mysql 2>/dev/null || true; fi
+fi
+# فشرده‌سازی پاسخ‌ها (همگام‌سازی سریع‌تر روی اینترنت کند) و محدودیت درخواست هر IP
+{ for l in 'gzip_vary on;' 'gzip_comp_level 5;' 'gzip_min_length 1024;' 'gzip_proxied any;' 'gzip_types application/json text/plain text/css application/javascript text/javascript image/svg+xml application/xml;' 'limit_req_status 429;'; do
+    d=${l%% *}; grep -Eq "^[[:space:]]*$d[[:space:]]" /etc/nginx/nginx.conf || echo "$l"; done
+  echo 'limit_req_zone $binary_remote_addr zone=tzapi:20m rate=25r/s;'; } > /etc/nginx/conf.d/tazmin-perf.conf
+ok "تنظیم برای بار زیاد (RAM ${RAM}MB، PHP تا $MC همزمان)"
+
 say "۲/۸ دریافت و باز کردن کد سرور"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # اگر نسخهٔ مشخصی داده شده (TZ_REF)، از آینهٔ jsDelivr همان نسخه گرفته می‌شود (سریع و بدون کش قدیمی)
@@ -139,6 +157,7 @@ cat > /etc/nginx/snippets/tazmin-body.conf <<NG
     location / { try_files \$uri /index.php\$is_args\$args; }
     location ~ \.php\$ {
         include snippets/fastcgi-php.conf;
+        limit_req zone=tzapi burst=80 nodelay;
         fastcgi_pass unix:$SOCK;
         fastcgi_param HTTP_AUTHORIZATION \$http_authorization;
         fastcgi_read_timeout 120;
@@ -176,7 +195,8 @@ ok "nginx"
 
 say "۶/۸ کارهای زمان‌دار (پیامک‌های یادآوری و پشتیبان شبانه)"
 cat > /etc/cron.d/tazmin <<CR
-*/5 * * * * www-data php $APP/tazmin_app/cron.php sms >/dev/null 2>&1
+* * * * * www-data php $APP/tazmin_app/cron.php sms >/dev/null 2>&1
+*/5 * * * * www-data php $APP/tazmin_app/cron.php health >/dev/null 2>&1
 17 * * * * www-data php $APP/tazmin_app/cron.php cleanup >/dev/null 2>&1
 30 3 * * * www-data php $APP/tazmin_app/cron.php nightly >/dev/null 2>&1
 41 * * * * www-data php $APP/tazmin_app/cron.php apk >/dev/null 2>&1
