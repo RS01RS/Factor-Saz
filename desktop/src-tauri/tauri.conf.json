@@ -17,7 +17,8 @@
         "minHeight": 560,
         "center": true,
         "url": "index.html",
-        "maximized": true
+        "maximized": true,
+        "backgroundColor": "#E3F4F7"
       }
     ],
     "security": {

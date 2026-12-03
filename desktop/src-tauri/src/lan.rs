@@ -384,6 +384,14 @@ pub fn route(r: &Req) -> Res {
     let perms = if u.admin { json::V::Null } else { String::from_utf8(b64d(&u.perms).unwrap_or_default()).ok().and_then(|s| json::parse(&s)).unwrap_or(json::V::Obj(Default::default())) };
     match (r.method.as_str(), p) {
         ("GET", "/lan/me") => txt(200, format!("{me}\t{}\t{}\t{}\t{}", u.name, u.admin as u8, u.perms, u.own_only as u8)),
+        // مجوز امضاشدهٔ پلنِ صاحب سرور: کلاینت‌ها همان امکانات پلن را دارند (امضا را خود برنامه بررسی می‌کند)
+        ("GET", "/lan/lic") => txt(200, store::meta("lic").unwrap_or_default()),
+        ("POST", "/lan/lic") => {
+            if me != 0 { return txt(403, "admin".into()); }
+            let t = String::from_utf8_lossy(&r.body).trim().to_string();
+            if t.len() > 8000 || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '=') { return txt(400, "bad".into()); }
+            store::meta_set("lic", &t); txt(200, "ok".into())
+        }
         ("POST", "/lan/logout") => { store::sess_del(&r.token); store::audit(me, "logout", "", "", &r.ip); txt(200, "ok".into()) }
         ("GET", "/lan/pull") => {
             let since: u64 = qget(&r.query, "since").parse().unwrap_or(0);
