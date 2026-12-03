@@ -60,9 +60,64 @@ async fn hw_serial(port: String, baud: u32, data: String, read_ms: u64) -> Resul
     }).await.map_err(|e| e.to_string())?
 }
 
+/// پوشهٔ «اسناد\تضمین تراز» (مثل Download/تضمین تراز در اندروید)
+fn base_dir() -> std::path::PathBuf {
+    let home = std::env::var("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+    let docs = home.join("Documents");
+    (if docs.is_dir() { docs } else { home }).join("تضمین تراز")
+}
+fn clean(p: &str) -> String {
+    p.chars().map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '-' } else { c }).collect::<String>().trim().trim_matches('.').chars().take(120).collect()
+}
+
+/// ذخیرهٔ فایل در «اسناد\تضمین تراز\پوشه»؛ keep>0 یعنی فقط همین تعداد فایل آخر پوشه بماند (پشتیبان خودکار)
+#[tauri::command]
+fn fs_save(folder: String, name: String, data: String, keep: u32) -> Result<String, String> {
+    let bytes = B64.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    let mut dir = base_dir();
+    for part in folder.split(['/', '\\']) { let c = clean(part); if !c.is_empty() { dir = dir.join(c); } }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut n = clean(&name); if n.is_empty() { n = "file".into(); }
+    let mut path = dir.join(&n);
+    if keep == 0 && path.exists() {
+        let (stem, ext) = match n.rfind('.') { Some(i) => (n[..i].to_string(), n[i..].to_string()), None => (n.clone(), String::new()) };
+        let mut k = 2; while path.exists() && k < 1000 { path = dir.join(format!("{stem} ({k}){ext}")); k += 1; }
+    }
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    if keep > 0 {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut v: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd.filter_map(|e| e.ok()).filter(|e| e.path().is_file())
+                .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (t, e.path()))).collect();
+            v.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, p) in v.into_iter().skip(keep as usize) { let _ = std::fs::remove_file(p); }
+        }
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// نشان دادن فایل یا پوشه در File Explorer (فقط داخل پوشهٔ تضمین تراز)
+#[tauri::command]
+fn fs_reveal(path: String) -> Result<(), String> {
+    let base = base_dir();
+    let p = if path.is_empty() { base.clone() } else { std::path::PathBuf::from(&path) };
+    if !p.starts_with(&base) || path.contains("..") { return Err("bad path".into()); }
+    let _ = std::fs::create_dir_all(&base);
+    let mut c = std::process::Command::new("explorer.exe");
+    if p.is_file() { c.arg(format!("/select,{}", p.display())); } else { c.arg(&p); }
+    c.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// باز کردن لینک در مرورگر یا برنامهٔ پیش‌فرض ویندوز (واتساپ، تلگرام، ایمیل، …)
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let ok = ["https://", "http://", "mailto:", "tel:", "whatsapp:", "tg:", "sms:"].iter().any(|p| url.starts_with(p));
+    if !ok || url.len() > 8000 || url.chars().any(|c| c == '"' || (c as u32) < 32) { return Err("bad url".into()); }
+    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial])
+        .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial, fs_save, fs_reveal, open_url])
         .run(tauri::generate_context!())
         .expect("error while running Tazmin Taraz");
 }
