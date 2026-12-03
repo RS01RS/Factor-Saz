@@ -89,6 +89,11 @@ if [ ! -s "$T/s.enc" ] && [ -s "$APP/tazmin_app/storage/push/server.enc" ]; then
 printf '%s' "$SRC_PASS" > "$T/p"; chmod 600 "$T/p"
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$T/s.enc" -out "$T/s.zip" -pass file:"$T/p" 2>/dev/null || { echo "رمز سورس اشتباه است"; exit 1; }
 rm -f "$T/p"; unzip -q "$T/s.zip" -d "$T/x"
+# پیش از جایگزینی: اگر حتی یک فایل خطای نحوی داشت، نصب نمی‌شود و نسخهٔ فعلی دست نمی‌خورد
+if command -v php >/dev/null 2>&1; then
+  BAD=$(find "$T/x" -name '*.php' -print0 | xargs -0 -n1 php -l 2>&1 | grep -v '^No syntax errors' | grep -v '^$' | head -3 || true)
+  [ -z "$BAD" ] || { echo "کد سرور تازه خطا دارد؛ نصب نشد و نسخهٔ فعلی سالم ماند: $BAD"; exit 1; }
+fi
 mkdir -p "$APP/tazmin_app" "$APP/public_api"
 cp -a "$T/x/app/." "$APP/tazmin_app/"
 if [ "$UPDATE" = 0 ]; then

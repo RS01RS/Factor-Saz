@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# تست خودکار کد سرور پیش از انتشار: خطای نحوی PHP + نصب روی SQLite + چند درخواست اصلی
+set -euo pipefail
+S="$1"; A="$S/app"; P=8090; Q=8091
+echo "== php lint"; bad=0
+while IFS= read -r -d '' f; do php -l "$f" >/dev/null 2>/tmp/lint.err || { cat /tmp/lint.err; bad=1; }; done < <(find "$S" -name '*.php' -print0)
+[ $bad = 0 ] || { echo "::error::PHP syntax error"; exit 1; }
+mkdir -p "$A/storage"
+cat > "$A/config.php" <<PHP
+<?php
+return ['db'=>['dsn'=>'sqlite:$A/storage/ci.db','user'=>'','pass'=>''],
+'secret'=>'$(openssl rand -hex 32)','master_key'=>'$(openssl rand -hex 32)',
+'sms'=>['provider'=>'log','api_key'=>'x','template'=>'t'],
+'limits'=>['phone_gap_sec'=>1,'phone_per_hour'=>99,'phone_per_day'=>99,'ip_per_hour'=>999,'ip_per_day'=>999,'global_per_day'=>9999,'verify_attempts'=>5,'ip_verify_hour'=>999],
+'otp_ttl_sec'=>120,'token_days'=>180,'ip_header'=>'',
+'backup'=>['dir'=>'$A/storage/backups','max_mb'=>25,'keep'=>['manual'=>5,'d'=>7,'w'=>5,'m'=>6]],
+'admin'=>['user'=>'admin','pass_hash'=>password_hash('x',PASSWORD_DEFAULT),'phone'=>'09120000000','allow_ips'=>[]],
+'offsite'=>['url'=>'','token'=>'','key'=>'','local_dir'=>'$A/storage/sb','keep_local'=>7],'enforce_plans'=>false,'plans'=>[],'debug'=>true];
+PHP
+[ -e "$S/tazmin_app" ] || ln -s "$A" "$S/tazmin_app"
+echo "== migrate"; php "$A/install.php" migrate
+echo "== cron"; php "$A/cron.php" health >/dev/null
+php -S 127.0.0.1:$P -t "$S/public_api" "$S/public_api/index.php" >/tmp/php-api.log 2>&1 & PA=$!
+(cd "$S/public_api/admin" && php -S 127.0.0.1:$Q >/tmp/php-adm.log 2>&1) & PB=$!
+trap 'kill $PA $PB 2>/dev/null || true' EXIT
+sleep 2
+H=(-H 'X-TT-Client: web/L2' -H 'Accept: application/json')
+chk() { # $1=name $2=url $3=expect-code $4=grep
+  local o c; o=$(curl -s -o /tmp/body -w '%{http_code}' "${@:5}" "$2") || true; c=$o
+  if [ "$c" != "$3" ] || ! grep -q -- "$4" /tmp/body; then echo "::error::$1 → $c"; head -c 400 /tmp/body; echo; tail -20 /tmp/php-api.log; exit 1; fi
+  echo "ok  $1 ($c)"
+}
+chk ping       "http://127.0.0.1:$P/v1/ping"            200 '"ok"' "${H[@]}"
+chk health     "http://127.0.0.1:$P/v1/health"          200 '"ok"' "${H[@]}"
+chk latest     "http://127.0.0.1:$P/v1/app/latest?d=00" 404 'none' "${H[@]}"
+chk manifest   "http://127.0.0.1:$P/v1/app/ui-manifest" 404 'no web' "${H[@]}"
+chk appcfg     "http://127.0.0.1:$P/v1/appcfg"          200 '{'    "${H[@]}"
+rm -f "$(php -r 'echo sys_get_temp_dir();')/tazmin-sms.log"
+chk otp-send   "http://127.0.0.1:$P/v1/otp/send"        200 '"ok"' "${H[@]}" -X POST -H 'Content-Type: application/json' -d '{"phone":"09123334444"}'
+CODE=$(awk '/^09123334444 [0-9]+$/{c=$2} END{print c}' "$(php -r 'echo sys_get_temp_dir();')/tazmin-sms.log")
+[ -n "$CODE" ] || { echo "::error::no otp code"; exit 1; }
+chk otp-verify "http://127.0.0.1:$P/v1/otp/verify"      200 'token' "${H[@]}" -X POST -H 'Content-Type: application/json' -d '{"phone":"09123334444","code":"'"$CODE"'"}'
+TOK=$(php -r '$j=json_decode(file_get_contents("/tmp/body"),true);echo $j["token"]??"";')
+chk me         "http://127.0.0.1:$P/v1/me"              200 '09123334444' "${H[@]}" -H "Authorization: Bearer $TOK"
+chk admin      "http://127.0.0.1:$Q/"                   200 'ورود مدیر'
+if grep -E "PHP (Fatal|Parse|Warning)" /tmp/php-api.log /tmp/php-adm.log; then echo "::error::PHP errors in log"; exit 1; fi
+echo "server smoke OK"

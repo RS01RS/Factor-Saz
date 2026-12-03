@@ -40,6 +40,13 @@ jobs:
           for w in Regular Medium Bold ExtraBold; do f=$(find x -name "Vazirmatn-$w.woff2" | grep -v -i "variable\|UI\|RD\|FD" | head -1); [ -n "$f" ] && cp "$f" "$V/"; done
           ls -la "$V"
 
+      # تست خودکار: همهٔ صفحه‌ها در موبایل و دسکتاپ باز می‌شوند و فاکتور ساخته می‌شود؛ با هر خطا ساخت و انتشار متوقف می‌شود
+      - name: Smoke test (blocks release on error)
+        run: |
+          T="$RUNNER_TEMP/smoke"; mkdir -p "$T" && cd "$T" && npm init -y >/dev/null && npm i -s playwright@1.49.1 >/dev/null
+          npx playwright install --with-deps chromium >/dev/null 2>&1
+          NODE_PATH="$T/node_modules" node "$SRC/tools/smoke.js" "$SRC/app/src/main/assets"
+
       # زبان‌های خواندن متن عکس (فارسی + انگلیسی) برای کار بدون اینترنت روی گوشی
       - name: Bundle offline OCR data
         run: |

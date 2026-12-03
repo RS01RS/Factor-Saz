@@ -3,12 +3,32 @@ name: Push server code
 on:
   push:
     branches: [main]
-    paths: ['server.enc', 'setup.sh', '.github/workflows/deploy-server.yml']
+    paths: ['server.enc', 'setup.sh', '.github/workflows/deploy-server.yml', '.github/server-smoke.sh']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  # تست خودکار کد سرور (خطای نحوی، نصب روی SQLite، ورود با کد، پنل) — اگر رد شد، کد به سرور فرستاده نمی‌شود
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, sqlite3, mbstring, curl, zip, gd, openssl
+      - name: Server smoke test
+        env:
+          SRC_PASS: ${{ secrets.SRC_PASS }}
+        run: |
+          if [ -z "$SRC_PASS" ]; then echo "::warning::SRC_PASS not set — skipping test"; exit 0; fi
+          S="$RUNNER_TEMP/s"; mkdir -p "$S"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in server.enc -out "$RUNNER_TEMP/s.zip" -pass env:SRC_PASS
+          unzip -q "$RUNNER_TEMP/s.zip" -d "$S" && rm -f "$RUNNER_TEMP/s.zip"
+          bash .github/server-smoke.sh "$S"
+          bash -n setup.sh
   push:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
