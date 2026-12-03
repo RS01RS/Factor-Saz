@@ -7,6 +7,10 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 mod lan;
+mod json;
+mod seal;
+mod store;
+mod storetypes;
 
 fn read_all(r: &mut dyn Read, total_ms: u64, idle_ms: u64) -> Vec<u8> {
     let start = Instant::now();
@@ -119,20 +123,52 @@ fn open_url(url: String) -> Result<(), String> {
 
 // ---------------- شبکهٔ محلی ----------------
 fn lan_dir() -> std::path::PathBuf { base_dir().join("شبکه") }
+fn lan_key() -> std::path::PathBuf { app_data().join("lan.key") }
+fn lan_init() -> Result<(), String> { lan::init(lan_dir(), lan_key()) }
 
 #[tauri::command]
 async fn lan_start() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(|| { lan::start(lan_dir())?; Ok(lan::status()) }).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(|| { lan::start(lan_dir(), lan_key())?; Ok(lan::status()) }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn lan_stop() -> String { lan::stop(lan_dir()); lan::status() }
 #[tauri::command]
-fn lan_status() -> String { lan::init(lan_dir()); lan::status() }
+fn lan_status() -> String { match lan_init() { Ok(_) => lan::status(), Err(e) => format!("err\t{e}") } }
 #[tauri::command]
-fn lan_users(text: String) -> Result<usize, String> { lan::init(lan_dir()); lan::set_users(&text) }
+fn lan_users(text: String) -> Result<usize, String> { lan_init()?; lan::set_users(&text) }
+#[tauri::command]
+fn lan_users_get() -> Result<String, String> { lan_init()?; Ok(lan::users_text()) }
+#[tauri::command]
+fn lan_sessions() -> Result<String, String> { lan_init()?; Ok(lan::sessions()) }
+#[tauri::command]
+fn lan_kick(uid: u32, tok: String) -> Result<(), String> { lan_init()?; lan::kick(uid, &tok); Ok(()) }
+#[tauri::command]
+fn lan_audit(uid: i64, from: u64, to: u64) -> Result<String, String> { lan_init()?; Ok(lan::audit_text(uid, from, to)) }
+#[tauri::command]
+fn lan_settings_get() -> Result<String, String> { lan_init()?; Ok(lan::settings()) }
+#[tauri::command]
+async fn lan_settings_set(port: u16, name: String, keep: u32, bkdir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        lan_init()?; let old = lan::port(); lan::set_settings(port, &name, keep, &bkdir)?;
+        if old != port && lan::enabled(&lan_dir()) { lan::restart(lan_dir(), lan_key())?; }
+        Ok(lan::status())
+    }).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn lan_backup_now() -> Result<String, String> { tauri::async_runtime::spawn_blocking(|| { lan_init()?; lan::backup_now() }).await.map_err(|e| e.to_string())? }
+#[tauri::command]
+fn lan_key_get() -> Result<String, String> { lan_init()?; Ok(lan::recovery_key()) }
+#[tauri::command]
+fn lan_key_set(key: String) -> Result<(), String> {
+    let h = key.trim().to_lowercase().replace([' ', '-'], "");
+    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("کلید ۶۴ نویسه است".into()); }
+    std::fs::create_dir_all(app_data()).map_err(|e| e.to_string())?; std::fs::write(lan_key(), h).map_err(|e| e.to_string())?; lan_init()
+}
+#[tauri::command]
+fn lan_dir_path() -> String { lan_dir().to_string_lossy().into_owned() }
 #[tauri::command]
 fn lan_cache(name: String, data: String) -> Result<(), String> {
-    lan::init(lan_dir());
+    let _ = lan_init();
     let b = B64.decode(data.as_bytes()).map_err(|e| e.to_string())?;
     lan::cache_file(&name, &b)
 }
@@ -140,11 +176,11 @@ fn lan_cache(name: String, data: String) -> Result<(), String> {
 #[tauri::command]
 async fn lan_req(method: String, path: String, body: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        lan::init(lan_dir());
+        lan_init()?;
         let token = lan::admin_token();
         let (p, q) = match path.split_once('?') { Some((a, b)) => (a.to_string(), b.to_string()), None => (path.clone(), String::new()) };
         if !p.starts_with("/lan/") { return Err("bad path".to_string()); }
-        let r = lan::route(&lan::Req { method, path: p, query: q, token, body: body.into_bytes(), ip: "ipc".into() });
+        let r = lan::route(&lan::Req { method, path: p, query: q, token, body: body.into_bytes(), ip: "ipc".into(), agent: "سرور".into() });
         Ok(format!("{}\n{}", r.code, String::from_utf8_lossy(&r.body)))
     }).await.map_err(|e| e.to_string())?
 }
@@ -153,7 +189,7 @@ async fn lan_req(method: String, path: String, body: String) -> Result<String, S
 fn lan_client_set(addr: String) -> Result<(), String> {
     let d = lan_dir(); let _ = std::fs::create_dir_all(&d);
     if addr.is_empty() { let _ = std::fs::remove_file(d.join("client.txt")); return Ok(()); }
-    if addr.len() > 64 || !addr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return Err("bad addr".into()); }
+    if addr.len() > 70 || !addr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':') { return Err("bad addr".into()); }
     std::fs::write(d.join("client.txt"), addr).map_err(|e| e.to_string())
 }
 #[tauri::command]
@@ -191,11 +227,11 @@ fn mig_done() { let _ = std::fs::write(app_data().join("migrated"), "1"); }
 
 fn main() {
     // اگر این کامپیوتر سرور شبکه است، سرور همراه برنامه بالا بیاید (حتی بدون اینترنت)
-    { let d = lan_dir(); if lan::enabled(&d) { let _ = lan::start(d); } }
+    { let d = lan_dir(); if lan::enabled(&d) { let _ = lan::start(d, lan_key()); } }
     let _ = lan::ui_start(bundle_dir(), app_data().join("ui"));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial, fs_save, fs_reveal, open_url,
-            lan_start, lan_stop, lan_status, lan_users, lan_cache, lan_req, lan_client_set, lan_client_get,
+            lan_start, lan_stop, lan_status, lan_users, lan_users_get, lan_sessions, lan_kick, lan_audit, lan_settings_get, lan_settings_set, lan_backup_now, lan_key_get, lan_key_set, lan_dir_path, lan_cache, lan_req, lan_client_set, lan_client_get,
             ui_info, ui_status, ui_put, ui_commit, ui_reset, mig_put, mig_get, mig_done])
         .run(tauri::generate_context!())
         .expect("error while running Tazmin Taraz");

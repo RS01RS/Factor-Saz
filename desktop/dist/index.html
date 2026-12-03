@@ -8,19 +8,20 @@
 const $=i=>document.getElementById(i);const inv=(c,a)=>window.__TAURI_INTERNALS__.invoke(c,a);
 const to=(p,ms)=>Promise.race([p,new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),ms))]);
 const ls={g:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},s:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
-async function ping(a){try{const r=await to(fetch('http://'+a+':8787/lan/ping',{cache:'no-store'}),4000);return (await r.text()).startsWith('tazmin-lan')}catch(e){return false}}
+const hp=a=>/:\d+$/.test(a)?a:a+':8787';
+async function ping(a){try{const r=await to(fetch('http://'+hp(a)+'/lan/ping',{cache:'no-store'}),4000);return (await r.text()).startsWith('tazmin-lan')}catch(e){return false}}
 async function host(){const last=ls.g('api');const L=last?[last,...H.filter(h=>h!==last)]:H;for(const h of L){try{await to(fetch('https://'+h+'/v1/ping?t='+Date.now(),{mode:'no-cors',cache:'no-store'}),6000);ls.s('api',h);return h}catch(e){}}return ''}
 function fail(t){$('m').textContent=t;$('b').style.display='block'}
 function showLan(){$('lan').style.display='block';inv('lan_client_get').then(a=>{if(a)$('a').value=a}).catch(()=>{});$('a').focus()}
-async function useLan(){const a=$('a').value.trim().replace(/^https?:\/\//,'').replace(/[:/].*$/,'');if(!/^[A-Za-z0-9.\-]{1,64}$/.test(a))return $('lm').textContent='آدرس درست نیست';
+async function useLan(){const a=$('a').value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'');if(!/^[A-Za-z0-9.\-]{1,64}(:\d{2,5})?$/.test(a))return $('lm').textContent='آدرس درست نیست';
   $('lm').textContent='در حال بررسی…';if(!await ping(a))return $('lm').textContent='سرور پیدا نشد. کامپیوتر سرور روشن است و برنامه‌اش باز است؟';
-  try{await inv('lan_client_set',{addr:a})}catch(e){}location.replace('http://'+a+':8787/?desktop=1')}
+  try{await inv('lan_client_set',{addr:a})}catch(e){}location.replace('http://'+hp(a)+'/?desktop=1')}
 async function forget(){try{await inv('lan_client_set',{addr:''})}catch(e){}$('lan').style.display='none';go(1)}
 async function resetUi(){try{await inv('ui_reset')}catch(e){}go(1)}
 async function go(force){$('m').textContent='';$('b').style.display='none';const menu=location.search.includes('menu=1')&&!force;
   // ۱) این کامپیوتر کلاینت سرور شبکه است
   let cl='';try{cl=await inv('lan_client_get')}catch(e){}
-  if(cl&&!force&&!menu){$('t').textContent='اتصال به سرور شبکه ('+cl+')…';if(await ping(cl))return location.replace('http://'+cl+':8787/?desktop=1');
+  if(cl&&!force&&!menu){$('t').textContent='اتصال به سرور شبکه ('+cl+')…';if(await ping(cl))return location.replace('http://'+hp(cl)+'/?desktop=1');
     fail('سرور شبکه ('+cl+') پیدا نشد. کامپیوتر سرور روشن است و برنامه‌اش باز است؟ یا روی همین کامپیوتر کار کن.');showLan();return}
   if(menu){$('t').textContent='روی همین کامپیوتر کار می‌کنی یا به سرور شبکه وصل می‌شوی؟';$('b').style.display='block';return}
   // ۲) صفحه‌های داخل خود برنامه (بدون نیاز به سرور و اینترنت)

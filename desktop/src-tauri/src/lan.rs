@@ -1,44 +1,33 @@
 //! تضمین تراز — سرور شبکهٔ محلی (LAN)
-//! یک کامپیوتر «سرور شبکه» می‌شود؛ بقیهٔ کامپیوترهای همان شبکه (با برنامهٔ ویندوز یا مرورگر)
-//! با نام کاربری و رمز وارد می‌شوند و اطلاعات کسب‌وکار بین همه همگام می‌شود؛ بدون نیاز به اینترنت.
-//! فقط کتابخانهٔ استاندارد Rust؛ اطلاعات در «اسناد\تضمین تراز\شبکه» نگه داشته می‌شود.
+//! یک کامپیوتر «سرور» می‌شود؛ بقیه (ویندوز، اندروید با وای‌فای، مرورگر) با نام کاربری و رمز وارد می‌شوند.
+//! اطلاعات در دیتابیس SQLite رمزنگاری‌شده («اسناد\تضمین تراز\شبکه») نگه داشته می‌شود؛ کلید جدا در AppData.
+//! مدیریت (کاربران، آنلاین‌ها، گزارش کار، تنظیمات، پشتیبان) فقط روی خود کامپیوتر سرور (IPC) است، نه کلاینت‌ها.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::store;
+use crate::store::{Put, User};
+use crate::json;
 
 pub const PORT: u16 = 8787;
 const ITER: usize = 3000;
 
-struct Doc { rev: u64, by: u32, del: bool, data: String }
-#[derive(Clone)]
-struct User { uid: u32, user: String, name: String, salt: String, hash: String, admin: bool, active: bool, perms: String }
-
-struct St {
-    dir: PathBuf,
-    docs: HashMap<String, Doc>,
-    rev: u64,
-    users: Vec<User>,
-    tokens: HashMap<String, u32>,
-    fails: HashMap<String, (u32, u64)>,
-    loaded: bool,
-}
-
+struct St { dir: PathBuf, keyf: PathBuf, fails: std::collections::HashMap<String, (u32, u64)> }
 static ST: OnceLock<Mutex<St>> = OnceLock::new();
 static RUN: AtomicBool = AtomicBool::new(false);
+static CUR_PORT: AtomicU16 = AtomicU16::new(PORT);
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-
 fn st() -> std::sync::MutexGuard<'static, St> {
-    let m = ST.get_or_init(|| Mutex::new(St { dir: PathBuf::new(), docs: HashMap::new(), rev: 0, users: vec![], tokens: HashMap::new(), fails: HashMap::new(), loaded: false }));
+    let m = ST.get_or_init(|| Mutex::new(St { dir: PathBuf::new(), keyf: PathBuf::new(), fails: Default::default() }));
     match m.lock() { Ok(g) => g, Err(p) => p.into_inner() }
 }
 
-// ---------------- SHA-256 (برای رمزها) ----------------
+// ---------------- SHA-256 ----------------
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
     0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -123,75 +112,127 @@ pub fn b64d(s: &str) -> Option<Vec<u8>> {
     Some(o)
 }
 
-// ---------------- ذخیره روی دیسک ----------------
+
+// ---------------- باز کردن دیتابیس ----------------
 fn ok_col(c: &str) -> bool { !c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') }
 fn ok_rid(r: &str) -> bool { !r.is_empty() && r.len() <= 80 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)) }
 fn clean_txt(s: &str, n: usize) -> String { s.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).take(n).collect::<String>().trim().to_string() }
+fn rand_bytes32() -> [u8; 32] { let h = rand_hex(64); let mut k = [0u8; 32]; for i in 0..32 { k[i] = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap_or(0); } k }
 
-pub fn init(dir: PathBuf) {
-    let mut s = st();
-    if s.loaded && s.dir == dir { return; }
+/// dir = پوشهٔ دیتابیس (اسناد\تضمین تراز\شبکه)، keyf = فایل کلید (AppData)
+pub fn init(dir: PathBuf, keyf: PathBuf) -> Result<(), String> {
+    if store::is_open() { return Ok(()); }
     let _ = std::fs::create_dir_all(dir.join("app"));
-    s.dir = dir.clone(); s.docs.clear(); s.rev = 0; s.users.clear(); s.tokens.clear();
+    if let Some(p) = keyf.parent() { let _ = std::fs::create_dir_all(p); }
+    { let mut s = st(); s.dir = dir.clone(); s.keyf = keyf.clone(); }
+    let key = match std::fs::read_to_string(&keyf).ok().and_then(|t| { let t = t.trim().to_string(); if t.len() == 64 { Some(t) } else { None } }) {
+        Some(h) => { let mut k = [0u8; 32]; for i in 0..32 { k[i] = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?; } k }
+        None => {
+            if dir.join("tazmin-lan.db").exists() { return Err("کلید دیتابیس روی این کامپیوتر نیست. «بازیابی با کلید» را بزن.".into()); }
+            let k = rand_bytes32(); std::fs::write(&keyf, hex(&k)).map_err(|e| e.to_string())?; k
+        }
+    };
+    store::open(&dir.join("tazmin-lan.db"), key)?;
+    migrate_old(&dir);
+    Ok(())
+}
+/// کلید بازیابی (برای انتقال سرور به کامپیوتر دیگر)
+pub fn recovery_key() -> String { std::fs::read_to_string(&st().keyf).unwrap_or_default().trim().to_string() }
+pub fn set_recovery_key(h: &str) -> Result<(), String> {
+    let h = h.trim().to_lowercase().replace([' ', '-'], "");
+    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("کلید ۶۴ نویسه است".into()); }
+    let kf = st().keyf.clone(); std::fs::write(kf, h).map_err(|e| e.to_string())
+}
+/// انتقال از نسخهٔ قبلی سرور شبکه (فایل متنی) به دیتابیس
+fn migrate_old(dir: &PathBuf) {
     if let Ok(t) = std::fs::read_to_string(dir.join("docs.log")) {
+        let mut items = vec![];
+        let mut last: std::collections::HashMap<(String, String), (u64, Put)> = Default::default();
         for l in t.lines() {
-            let p: Vec<&str> = l.splitn(6, '\t').collect();
-            if p.len() < 6 { continue; }
-            let rev: u64 = p[0].parse().unwrap_or(0);
-            if rev > s.rev { s.rev = rev; }
-            s.docs.insert(format!("{}\t{}", p[3], p[4]), Doc { rev, by: p[1].parse().unwrap_or(0), del: p[2] == "1", data: p[5].to_string() });
+            let p: Vec<&str> = l.splitn(6, '\t').collect(); if p.len() < 6 { continue; }
+            let rev: u64 = p[0].parse().unwrap_or(0); let by: u32 = p[1].parse().unwrap_or(0);
+            last.insert((p[3].into(), p[4].into()), (rev, Put { col: p[3].into(), rid: p[4].into(), by, owner: by, del: p[2] == "1", data: p[5].into() }));
+        }
+        let mut v: Vec<(u64, Put)> = last.into_values().collect(); v.sort_by_key(|x| x.0);
+        for (_, p) in v { if !p.del { items.push(p); } }
+        if store::put_many(&items).is_ok() { let _ = std::fs::rename(dir.join("docs.log"), dir.join("docs.log.old")); }
+    }
+    if store::users().is_empty() {
+        if let Ok(t) = std::fs::read_to_string(dir.join("users.txt")) {
+            let u: Vec<User> = t.lines().filter_map(|l| { let p: Vec<&str> = l.split('\t').collect(); if p.len() < 8 { return None; }
+                Some(User { uid: p[0].parse().ok()?, user: clean_txt(p[1], 40).to_lowercase(), name: clean_txt(p[2], 80), salt: p[3].into(), hash: p[4].into(), admin: p[5] == "1", active: p[6] != "0", own_only: p.get(8) == Some(&"1"), perms: p[7].into() }) }).filter(|x| x.uid > 0).collect();
+            if !u.is_empty() && store::set_users(&u).is_ok() { let _ = std::fs::rename(dir.join("users.txt"), dir.join("users.txt.old")); }
         }
     }
-    // فشرده‌سازی دفتر (فقط آخرین نسخهٔ هر سند)
-    let mut v: Vec<(&String, &Doc)> = s.docs.iter().collect();
-    v.sort_by_key(|x| x.1.rev);
-    let body: String = v.iter().map(|(k, d)| format!("{}\t{}\t{}\t{}\t{}\n", d.rev, d.by, if d.del { 1 } else { 0 }, k, d.data)).collect();
-    let _ = std::fs::write(dir.join("docs.log.tmp"), body).and_then(|_| std::fs::rename(dir.join("docs.log.tmp"), dir.join("docs.log")));
-    if let Ok(t) = std::fs::read_to_string(dir.join("users.txt")) { s.users = parse_users(&t); }
-    if let Ok(t) = std::fs::read_to_string(dir.join("tokens.txt")) {
-        for l in t.lines() { let p: Vec<&str> = l.split('\t').collect(); if p.len() == 2 { if let Ok(u) = p[1].parse() { s.tokens.insert(p[0].to_string(), u); } } }
-    }
-    s.loaded = true;
-}
-fn parse_users(t: &str) -> Vec<User> {
-    t.lines().filter_map(|l| {
-        let p: Vec<&str> = l.split('\t').collect();
-        if p.len() < 8 { return None; }
-        let uid: u32 = p[0].parse().ok()?;
-        if uid == 0 { return None; }
-        Some(User { uid, user: clean_txt(p[1], 40).to_lowercase(), name: clean_txt(p[2], 80), salt: p[3].to_string(), hash: p[4].to_string(), admin: p[5] == "1", active: p[6] != "0", perms: p[7].to_string() })
-    }).collect()
-}
-fn save_tokens(s: &St) {
-    let t: String = s.tokens.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
-    let _ = std::fs::write(s.dir.join("tokens.txt"), t);
-}
-fn append_log(s: &St, lines: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(s.dir.join("docs.log")) { let _ = f.write_all(lines.as_bytes()); let _ = f.sync_data(); }
+    let _ = std::fs::remove_file(dir.join("tokens.txt"));
 }
 
-// ---------------- مدیریت از خود برنامه (IPC) ----------------
-/// فهرست کاربران از صفحهٔ «کاربران شبکه»: هر خط uid\tuser\tname\tsalt\thash\tadmin\tactive\tpermsB64
+// ---------------- مدیریت (فقط از خود برنامهٔ سرور) ----------------
+/// فهرست کاربران: هر خط uid\tuser\tname\tsalt\thash\tadmin\tactive\tpermsB64\town_only
 pub fn set_users(text: &str) -> Result<usize, String> {
-    let mut s = st();
-    let u = parse_users(text);
-    let mut seen = std::collections::HashSet::new();
-    for x in &u { if x.user.is_empty() || !seen.insert(x.user.clone()) { return Err(format!("نام کاربری تکراری یا خالی: {}", x.user)); } }
-    let keep: std::collections::HashSet<u32> = u.iter().filter(|x| x.active).map(|x| x.uid).collect();
-    s.tokens.retain(|_, v| *v == 0 || keep.contains(v));
-    s.users = u;
-    let body: String = s.users.iter().map(|x| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", x.uid, x.user, x.name, x.salt, x.hash, if x.admin { 1 } else { 0 }, if x.active { 1 } else { 0 }, x.perms)).collect();
-    std::fs::write(s.dir.join("users.txt"), body).map_err(|e| e.to_string())?;
-    save_tokens(&s);
-    Ok(s.users.len())
+    let mut u: Vec<User> = vec![]; let mut seen = std::collections::HashSet::new();
+    for l in text.lines() {
+        let p: Vec<&str> = l.split('\t').collect(); if p.len() < 8 { continue; }
+        let uid: u32 = p[0].parse().map_err(|_| "uid")?; if uid == 0 { continue; }
+        let x = User { uid, user: clean_txt(p[1], 40).to_lowercase(), name: clean_txt(p[2], 80), salt: p[3].into(), hash: p[4].into(), admin: p[5] == "1", active: p[6] != "0", perms: p[7].into(), own_only: p.get(8) == Some(&"1") };
+        if x.user.is_empty() || !seen.insert(x.user.clone()) { return Err(format!("نام کاربری تکراری یا خالی: {}", x.user)); }
+        u.push(x);
+    }
+    let old = store::users();
+    store::set_users(&u)?;
+    for x in &u { if let Some(o) = old.iter().find(|o| o.uid == x.uid) { if o.hash != x.hash || o.perms != x.perms || o.admin != x.admin || o.own_only != x.own_only { store::sess_del_uid(x.uid); } } }
+    store::audit(0, "users", "", "", &format!("{} کاربر", u.len()));
+    Ok(u.len())
+}
+pub fn users_text() -> String {
+    store::users().iter().map(|x| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", x.uid, x.user, x.name, x.salt, x.hash, x.admin as u8, x.active as u8, x.perms, x.own_only as u8)).collect::<Vec<_>>().join("\n")
 }
 pub fn admin_token() -> String {
-    let mut s = st();
-    if let Some((k, _)) = s.tokens.iter().find(|(_, v)| **v == 0) { return k.clone(); }
-    let t = rand_hex(40);
-    s.tokens.insert(t.clone(), 0);
-    save_tokens(&s);
-    t
+    if let Some(t) = store::meta("admin_tok") { if store::sess_get(&t) == Some(0) { return t; } }
+    let t = rand_hex(40); store::sess_add(&t, 0, "ipc", "سرور"); store::meta_set("admin_tok", &t); t
+}
+/// کاربران وصل: uid\tname\tip\tagent\tseen\ttokPrefix (فقط ۳۰ روز اخیر)
+pub fn sessions() -> String {
+    let u = store::users(); let n = now();
+    store::sess_list().into_iter().filter(|s| n.saturating_sub(s.seen) < 30 * 86400).map(|s| format!("{}\t{}\t{}\t{}\t{}\t{}", s.uid, u.iter().find(|x| x.uid == s.uid).map(|x| x.name.clone()).unwrap_or_default(), s.ip, clean_txt(&s.agent, 120), s.seen, &s.tok[..8.min(s.tok.len())])).collect::<Vec<_>>().join("\n")
+}
+/// بیرون کردن: یک نشست (پیشوند توکن) یا همهٔ نشست‌های یک کاربر
+pub fn kick(uid: u32, tokp: &str) {
+    if tokp.len() >= 8 { for s in store::sess_list() { if s.tok.starts_with(tokp) && s.uid != 0 { store::sess_del(&s.tok); } } } else if uid > 0 { store::sess_del_uid(uid); }
+    store::audit(0, "kick", "", "", &format!("{uid}"));
+}
+/// گزارش کار: id\tat\tuid\tact\tcol\trid\tinfo
+pub fn audit_text(uid: i64, from: u64, to: u64) -> String {
+    store::audit_list(uid, from, if to == 0 { u64::MAX / 2 } else { to }, 2000).into_iter().map(|a| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}", a.id, a.at, a.uid, a.act, a.col, a.rid, clean_txt(&a.info, 200))).collect::<Vec<_>>().join("\n")
+}
+/// تنظیمات سرور: port, name, bk_keep, bk_dir
+pub fn settings() -> String {
+    format!("{}\t{}\t{}\t{}\t{}", store::meta("port").unwrap_or_else(|| PORT.to_string()), store::meta("name").unwrap_or_default(), store::meta("bk_keep").unwrap_or_else(|| "14".into()), store::meta("bk_dir").unwrap_or_default(), store::meta("bk_last").unwrap_or_default())
+}
+pub fn set_settings(port: u16, name: &str, keep: u32, bkdir: &str) -> Result<(), String> {
+    if port < 1024 || port == crate::lan::UI_PORT { return Err("پورت باید بین ۱۰۲۴ و ۶۵۵۳۵ باشد (به‌جز ۸۷۸۶)".into()); }
+    store::meta_set("port", &port.to_string()); store::meta_set("name", &clean_txt(name, 60)); store::meta_set("bk_keep", &keep.clamp(1, 365).to_string());
+    store::meta_set("bk_dir", bkdir.trim()); store::audit(0, "settings", "", "", &format!("port {port}")); Ok(())
+}
+pub fn port() -> u16 { store::meta("port").and_then(|p| p.parse().ok()).unwrap_or(PORT) }
+/// پشتیبان کامل دیتابیس (رمزنگاری‌شده) در پوشهٔ پشتیبان؛ فقط keep تای آخر می‌ماند
+pub fn backup_now() -> Result<String, String> {
+    let d = { let s = st(); match store::meta("bk_dir").filter(|x| !x.trim().is_empty()) { Some(x) => PathBuf::from(x), None => s.dir.join("پشتیبان") } };
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let t = now(); let f = d.join(format!("tazmin-lan-{}.db", t));
+    store::backup(&f)?;
+    store::meta_set("bk_last", &t.to_string());
+    let keep: usize = store::meta("bk_keep").and_then(|x| x.parse().ok()).unwrap_or(14);
+    if let Ok(rd) = std::fs::read_dir(&d) {
+        let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("tazmin-lan-")).unwrap_or(false)).collect();
+        v.sort(); let n = v.len(); for p in v.into_iter().take(n.saturating_sub(keep)) { let _ = std::fs::remove_file(p); }
+    }
+    store::audit(0, "backup", "", "", &f.to_string_lossy());
+    Ok(f.to_string_lossy().into_owned())
+}
+fn backup_tick() {
+    let last: u64 = store::meta("bk_last").and_then(|x| x.parse().ok()).unwrap_or(0);
+    if now().saturating_sub(last) > 20 * 3600 { let _ = backup_now(); store::audit_prune(now().saturating_sub(400 * 86400)); }
 }
 pub fn cache_file(name: &str, data: &[u8]) -> Result<(), String> {
     let s = st();
@@ -205,10 +246,12 @@ fn safe_app_path(dir: &PathBuf, name: &str) -> Option<PathBuf> {
     if !n.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b)) { return None; }
     Some(dir.join("app").join(n))
 }
+/// وضعیت: روشن\tپورت\tآدرس‌ها\tتعداد اسناد\tکاربران\tبرنامه آماده\tآنلاین‌ها(۵ دقیقه)\tنام
 pub fn status() -> String {
-    let s = st();
-    format!("{}\t{}\t{}\t{}\t{}\t{}", if RUN.load(Ordering::SeqCst) { 1 } else { 0 }, PORT, addrs().join(","), s.docs.values().filter(|d| !d.del).count(),
-        s.users.len(), if s.dir.join("app").join("index.html").exists() { 1 } else { 0 })
+    let dir = st().dir.clone(); let n = now();
+    let online = store::sess_list().iter().filter(|s| n.saturating_sub(s.seen) < 300).count();
+    format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", if RUN.load(Ordering::SeqCst) { 1 } else { 0 }, CUR_PORT.load(Ordering::SeqCst), addrs().join(","), store::count(),
+        store::users().len(), if dir.join("app").join("index.html").exists() { 1 } else { 0 }, online, store::meta("name").unwrap_or_default())
 }
 pub fn addrs() -> Vec<String> {
     let mut v: Vec<String> = vec![];
@@ -222,11 +265,13 @@ pub fn addrs() -> Vec<String> {
 }
 
 // ---------------- سرور HTTP ----------------
-pub fn start(dir: PathBuf) -> Result<(), String> {
-    init(dir.clone());
+pub fn start(dir: PathBuf, keyf: PathBuf) -> Result<(), String> {
+    init(dir.clone(), keyf)?;
     let _ = std::fs::write(dir.join("enabled"), "1");
     if RUN.load(Ordering::SeqCst) { return Ok(()); }
-    let l = TcpListener::bind(("0.0.0.0", PORT)).map_err(|e| format!("پورت {PORT} باز نشد: {e}"))?;
+    let p = port();
+    let l = TcpListener::bind(("0.0.0.0", p)).map_err(|e| format!("پورت {p} باز نشد: {e}"))?;
+    CUR_PORT.store(p, Ordering::SeqCst);
     RUN.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         for c in l.incoming() {
@@ -234,18 +279,20 @@ pub fn start(dir: PathBuf) -> Result<(), String> {
             if let Ok(c) = c { std::thread::spawn(move || { let _ = serve(c); }); }
         }
     });
+    std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(60)); while RUN.load(Ordering::SeqCst) { backup_tick(); std::thread::sleep(Duration::from_secs(1800)); } });
+    store::audit(0, "start", "", "", &format!("port {p}"));
     Ok(())
 }
 pub fn stop(dir: PathBuf) {
     let _ = std::fs::remove_file(dir.join("enabled"));
-    if RUN.swap(false, Ordering::SeqCst) { let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], PORT).into(), Duration::from_millis(500)); }
+    if RUN.swap(false, Ordering::SeqCst) { let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], CUR_PORT.load(Ordering::SeqCst)).into(), Duration::from_millis(500)); store::audit(0, "stop", "", "", ""); }
 }
+pub fn restart(dir: PathBuf, keyf: PathBuf) -> Result<(), String> { stop(dir.clone()); std::thread::sleep(Duration::from_millis(400)); start(dir, keyf) }
 pub fn enabled(dir: &PathBuf) -> bool { dir.join("enabled").exists() }
 
-pub struct Req { pub method: String, pub path: String, pub query: String, pub token: String, pub body: Vec<u8>, pub ip: String }
+pub struct Req { pub method: String, pub path: String, pub query: String, pub token: String, pub body: Vec<u8>, pub ip: String, pub agent: String }
 pub struct Res { pub code: u16, pub ctype: &'static str, pub body: Vec<u8> }
 fn txt(code: u16, s: String) -> Res { Res { code, ctype: "text/plain; charset=utf-8", body: s.into_bytes() } }
-
 fn serve(c: TcpStream) -> std::io::Result<()> { serve_with(c, route) }
 fn serve_with(mut c: TcpStream, route: fn(&Req) -> Res) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(30)))?;
@@ -261,19 +308,20 @@ fn serve_with(mut c: TcpStream, route: fn(&Req) -> Res) -> std::io::Result<()> {
     let mut lines = head.split("\r\n");
     let rl: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
     if rl.len() < 2 { return Ok(()); }
-    let (mut clen, mut token) = (0usize, String::new());
+    let (mut clen, mut token, mut agent) = (0usize, String::new(), String::new());
     for l in lines {
         let (k, v) = match l.split_once(':') { Some(x) => x, None => continue };
         let k = k.trim().to_ascii_lowercase(); let v = v.trim();
         if k == "content-length" { clen = v.parse().unwrap_or(0); }
         if k == "authorization" { token = v.strip_prefix("Bearer ").unwrap_or("").to_string(); }
+        if k == "user-agent" { agent = v.chars().take(160).collect(); }
     }
     if clen > 200 * 1024 * 1024 { return Ok(()); }
     let mut body = buf[he + 4..].to_vec();
     while body.len() < clen { let n = c.read(&mut tmp)?; if n == 0 { break; } body.extend_from_slice(&tmp[..n]); }
     body.truncate(clen);
     let (path, query) = match rl[1].split_once('?') { Some((a, b)) => (a.to_string(), b.to_string()), None => (rl[1].to_string(), String::new()) };
-    let r = if rl[0] == "OPTIONS" { Res { code: 204, ctype: "text/plain", body: vec![] } } else { route(&Req { method: rl[0].to_string(), path, query, token, body, ip }) };
+    let r = if rl[0] == "OPTIONS" { Res { code: 204, ctype: "text/plain", body: vec![] } } else { route(&Req { method: rl[0].to_string(), path, query, token, body, ip, agent }) };
     let reason = match r.code { 200 => "OK", 204 => "No Content", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 429 => "Too Many", _ => "Error" };
     let h = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         r.code, reason, r.ctype, r.body.len());
@@ -288,7 +336,23 @@ fn ctype(n: &str) -> &'static str {
         "woff2" => "font/woff2", "woff" => "font/woff", "ttf" => "font/ttf", "png" => "image/png", "svg" => "image/svg+xml", "ico" => "image/x-icon", "json" => "application/json", _ => "application/octet-stream" }
 }
 
-/// همهٔ درخواست‌ها (هم از شبکه، هم از خود برنامهٔ سرور با IPC)
+
+// ---------------- دسترسی‌ها روی خود سرور (مثل سرور اینترنتی) ----------------
+fn sec_of(col: &str, d: Option<&json::V>, old: Option<&json::V>) -> &'static str {
+    if col == "invoices" {
+        let t = d.and_then(|v| v.get("type")).or_else(|| old.and_then(|v| v.get("type"))).and_then(|v| v.str()).unwrap_or("");
+        return if t == "service" { "services" } else { "invoices" };
+    }
+    match col { "products" | "orders" | "moves" | "counts" | "cats" | "transfers" => "catalog", "services" => "services", "parties" => "parties", "cheques" => "cheques", "loans" => "loans",
+        "templates" | "tpls" | "shifts" | "tickets" => "invoices", "vouchers" | "accounts" | "sheets" => "acc", "expenses" | "assets" | "banks" | "banktx" => "expenses",
+        "staff" | "payrolls" => "payroll", "contracts" => "contracts", _ => "settings" }
+}
+fn has(p: &json::V, sec: &str, act: &str) -> bool {
+    let h = |s: &str| p.get(s).and_then(|a| a.arr()).map(|a| a.iter().any(|x| x.str() == Some(act))).unwrap_or(false);
+    h(sec) || (sec == "services" && h("invoices"))
+}
+
+/// همهٔ درخواست‌های شبکه (و خود برنامهٔ سرور با IPC)
 pub fn route(r: &Req) -> Res {
     let p = r.path.as_str();
     if r.method == "GET" && !p.starts_with("/lan/") && !p.starts_with("/v1/") {
@@ -308,53 +372,64 @@ pub fn route(r: &Req) -> Res {
         };
     }
     if p.starts_with("/v1/") { return Res { code: 503, ctype: "application/json; charset=utf-8", body: r#"{"ok":false,"msg":"در حالت شبکهٔ محلی این امکان در دسترس نیست (به اینترنت نیاز دارد)."}"#.as_bytes().to_vec() }; }
-    if p == "/lan/ping" { return txt(200, format!("tazmin-lan\t1\t{}", std::env::var("COMPUTERNAME").unwrap_or_default())); }
+    if !store::is_open() { return txt(503, "db".into()); }
+    if p == "/lan/ping" { return txt(200, format!("tazmin-lan\t2\t{}", store::meta("name").filter(|x| !x.is_empty()).unwrap_or_else(|| std::env::var("COMPUTERNAME").unwrap_or_default()))); }
     if p == "/lan/login" && r.method == "POST" { return login(r); }
     // بقیه: نیاز به ورود
-    let me = { let s = st(); s.tokens.get(&r.token).copied() };
-    let me = match me { Some(u) if !r.token.is_empty() => u, _ => return txt(401, "auth".into()) };
-    let (admin, uname, perms) = if me == 0 { (true, "مدیر (کامپیوتر سرور)".to_string(), String::new()) } else {
-        let s = st();
-        match s.users.iter().find(|u| u.uid == me && u.active) { Some(u) => (u.admin, u.name.clone(), u.perms.clone()), None => return txt(401, "auth".into()) }
+    let me = match store::sess_get(&r.token) { Some(u) if !r.token.is_empty() => u, _ => return txt(401, "auth".into()) };
+    let u = if me == 0 { User { uid: 0, name: "مدیر (کامپیوتر سرور)".into(), admin: true, active: true, ..Default::default() } } else {
+        match store::users().into_iter().find(|u| u.uid == me && u.active) { Some(u) => u, None => { store::sess_del(&r.token); return txt(401, "auth".into()) } }
     };
+    store::sess_seen(&r.token, &r.ip);
+    let perms = if u.admin { json::V::Null } else { String::from_utf8(b64d(&u.perms).unwrap_or_default()).ok().and_then(|s| json::parse(&s)).unwrap_or(json::V::Obj(Default::default())) };
     match (r.method.as_str(), p) {
-        ("GET", "/lan/me") => txt(200, format!("{me}\t{uname}\t{}\t{perms}", if admin { 1 } else { 0 })),
-        ("POST", "/lan/logout") => { let mut s = st(); s.tokens.remove(&r.token); save_tokens(&s); txt(200, "ok".into()) }
+        ("GET", "/lan/me") => txt(200, format!("{me}\t{}\t{}\t{}\t{}", u.name, u.admin as u8, u.perms, u.own_only as u8)),
+        ("POST", "/lan/logout") => { store::sess_del(&r.token); store::audit(me, "logout", "", "", &r.ip); txt(200, "ok".into()) }
         ("GET", "/lan/pull") => {
             let since: u64 = qget(&r.query, "since").parse().unwrap_or(0);
-            let s = st();
-            let mut v: Vec<(&String, &Doc)> = s.docs.iter().filter(|(_, d)| d.rev > since && !(since == 0 && d.del)).collect();
-            v.sort_by_key(|x| x.1.rev);
-            let mut out = String::new(); let mut last = since; let mut more = false; let mut n = 0;
-            for (k, d) in v {
-                if n > 0 && (out.len() > 6_000_000 || n >= 3000) { more = true; break; }
-                out.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", d.rev, d.by, if d.del { 1 } else { 0 }, k, if d.del { "" } else { &d.data }));
-                last = d.rev; n += 1;
-            }
-            if !more && since == 0 { last = last.max(s.rev); }
-            txt(200, format!("{}\t{}\t{}\t{}\n{}", s.rev, me, if more { 1 } else { 0 }, last, out))
+            let (v, more) = store::pull(since, 3000, 6_000_000, me, u.own_only && !u.admin);
+            let head = store::head();
+            let mut out = String::new(); let mut last = since;
+            for (c, i, d) in &v { out.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\n", d.rev, d.by, d.del as u8, c, i, if d.del { "" } else { &d.data })); last = d.rev; }
+            if !more { last = last.max(head); }
+            if since == 0 { store::audit(me, "pull", "", "", &format!("{} سند", v.len())); }
+            txt(200, format!("{}\t{}\t{}\t{}\n{}", head, me, more as u8, last, out))
         }
         ("POST", "/lan/push") => {
             let body = String::from_utf8_lossy(&r.body).to_string();
-            let mut s = st();
-            let mut log = String::new(); let mut rej = String::new(); let mut n = 0;
-            for l in body.lines() {
-                let p: Vec<&str> = l.splitn(3, '\t').collect();
-                if p.len() < 3 || !ok_col(p[0]) || !ok_rid(p[1]) { continue; }
-                let key = format!("{}\t{}", p[0], p[1]);
-                if p[0] == "_" && p[1] == "users" && !admin {
-                    let cur = s.docs.get(&key).filter(|d| !d.del).map(|d| d.data.clone()).unwrap_or_else(|| "-".into());
-                    rej.push_str(&format!("rej\t{key}\t{cur}\n")); continue;
+            let mut puts: Vec<Put> = vec![]; let mut rej = String::new();
+            let lines: Vec<(String, String, String)> = body.lines().filter_map(|l| { let p: Vec<&str> = l.splitn(3, '\t').collect(); if p.len() < 3 || !ok_col(p[0]) || !ok_rid(p[1]) { None } else { Some((p[0].into(), p[1].into(), p[2].into())) } }).collect();
+            let new_inv = !u.admin && lines.iter().any(|(c, i, d)| c == "invoices" && d != "-" && store::get(c, i).map(|x| x.del).unwrap_or(true));
+            for (col, rid, data) in lines {
+                let del = data == "-";
+                let oldd = store::get(&col, &rid).filter(|x| !x.del);
+                let mut ok = true;
+                if col == "_" && rid == "users" && !u.admin { ok = false; }
+                else if !u.admin {
+                    let dv = if del { None } else { json::parse(&data) };
+                    let ov = oldd.as_ref().and_then(|x| json::parse(&x.data));
+                    // کاربر «فقط کارهای خودش» به سند خصوصی دیگران دست نمی‌زند
+                    if u.own_only && crate::storetypes::PRIVATE.contains(&col.as_str()) && oldd.as_ref().map(|x| x.owner != me).unwrap_or(false) { ok = false; }
+                    else {
+                        let sec = if col == "_" { "settings" } else { sec_of(&col, dv.as_ref(), ov.as_ref()) };
+                        let act = if del { "d" } else if oldd.is_none() { "a" } else { "e" };
+                        ok = has(&perms, sec, act);
+                        if !ok && act == "a" && new_inv && ["parties", "loans", "cheques"].contains(&col.as_str()) && (has(&perms, "invoices", "a") || has(&perms, "services", "a")) { ok = true; }
+                        if !ok && col == "_" && rid == "settings" { if let (Some(d), Some(o)) = (&dv, &ov) { let k = ["numbers", "smsp", "updated"]; if d.without(&k) == o.without(&k) && (has(&perms, "invoices", "a") || has(&perms, "services", "a") || has(&perms, "smspanel", "e")) { ok = true; } } }
+                        if !ok && act == "e" && col == "invoices" && has(&perms, "loans", "e") { if let (Some(d), Some(o)) = (&dv, &ov) { let k = ["payments", "updatedAt"]; if d.without(&k) == o.without(&k) { ok = true; } } }
+                    }
                 }
-                let del = p[2] == "-";
-                s.rev += 1; let rev = s.rev;
-                let data = if del { String::new() } else { p[2].to_string() };
-                log.push_str(&format!("{rev}\t{me}\t{}\t{key}\t{data}\n", if del { 1 } else { 0 }));
-                s.docs.insert(key, Doc { rev, by: me, del, data });
-                n += 1;
+                if !ok { rej.push_str(&format!("rej\t{col}\t{rid}\t{}\n", oldd.map(|x| x.data).unwrap_or_else(|| "-".into()))); continue; }
+                puts.push(Put { col, rid, by: me, owner: me, del, data: if del { String::new() } else { data } });
             }
-            if !log.is_empty() { append_log(&s, &log); }
-            txt(200, format!("{}\t{}\n{}", s.rev, n, rej))
+            let rev = if puts.is_empty() { store::head() } else { match store::put_many(&puts) { Ok(v) => v, Err(e) => return txt(500, e) } };
+            for p in puts.iter().filter(|p| p.col != "_" || p.rid != "settings").take(200) {
+                let act = if p.del { "delete" } else { "save" };
+                let info = if p.col == "invoices" && !p.del { json::parse(&p.data).map(|v| format!("{} {}", v.get("number").map(|n| match n { json::V::Str(s) => s.clone(), json::V::Num(s) => s.clone(), _ => String::new() }).unwrap_or_default(), v.get("customer").and_then(|c| c.get("name")).and_then(|x| x.str()).unwrap_or(""))).unwrap_or_default() } else { String::new() };
+                store::audit(me, act, &p.col, &p.rid, &info);
+            }
+            if !rej.is_empty() { store::audit(me, "reject", "", "", &format!("{} مورد بدون اجازه", rej.lines().count())); }
+            txt(200, format!("{}\t{}\n{}", rev, puts.len(), rej))
         }
         _ => txt(404, "not found".into()),
     }
@@ -364,27 +439,22 @@ fn login(r: &Req) -> Res {
     let b = String::from_utf8_lossy(&r.body).to_string();
     let mut it = b.splitn(2, '\n');
     let (user, pass) = (it.next().unwrap_or("").trim().to_lowercase(), it.next().unwrap_or("").trim_end_matches(['\r', '\n']).to_string());
-    {
-        let s = st();
-        if let Some((n, t)) = s.fails.get(&r.ip) { if *n >= 6 && now() - *t < 300 { return txt(429, "err\tچند بار رمز اشتباه وارد شد؛ ۵ دقیقهٔ دیگر دوباره امتحان کن.".into()); } }
-    }
-    let u = { let s = st(); s.users.iter().find(|x| x.user == user).cloned() };
+    { let s = st(); if let Some((n, t)) = s.fails.get(&r.ip) { if *n >= 6 && now() - *t < 300 { return txt(429, "err\tچند بار رمز اشتباه وارد شد؛ ۵ دقیقهٔ دیگر دوباره امتحان کن.".into()); } } }
+    let u = store::users().into_iter().find(|x| x.user == user);
     let ok = match &u { Some(x) if x.active => pass_hash(&x.salt, &pass) == x.hash, _ => { let _ = pass_hash("x", &pass); false } };
-    let mut s = st();
     if !ok {
-        let e = s.fails.entry(r.ip.clone()).or_insert((0, now()));
-        if now() - e.1 > 300 { *e = (0, now()); }
-        e.0 += 1; e.1 = now();
+        let mut s = st(); let e = s.fails.entry(r.ip.clone()).or_insert((0, now()));
+        if now() - e.1 > 300 { *e = (0, now()); } e.0 += 1; e.1 = now(); drop(s);
+        store::audit(u.as_ref().map(|x| x.uid).unwrap_or(0), "login_fail", "", "", &format!("{} {}", user, r.ip));
         return txt(403, "err\tنام کاربری یا رمز درست نیست.".into());
     }
-    s.fails.remove(&r.ip);
+    st().fails.remove(&r.ip);
     let u = u.unwrap();
     let t = rand_hex(40);
-    s.tokens.insert(t.clone(), u.uid);
-    save_tokens(&s);
-    txt(200, format!("ok\t{t}\t{}\t{}\t{}\t{}", u.uid, u.name, if u.admin { 1 } else { 0 }, u.perms))
+    store::sess_add(&t, u.uid, &r.ip, &r.agent);
+    store::audit(u.uid, "login", "", "", &format!("{} {}", r.ip, clean_txt(&r.agent, 80)));
+    txt(200, format!("ok\t{t}\t{}\t{}\t{}\t{}\t{}", u.uid, u.name, u.admin as u8, u.perms, u.own_only as u8))
 }
-
 
 // ---------------- صفحه‌های برنامهٔ ویندوز از داخل خود برنامه (فقط روی همین کامپیوتر: 127.0.0.1) ----------------
 pub const UI_PORT: u16 = 8786;
