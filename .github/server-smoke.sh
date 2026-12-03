@@ -43,5 +43,5 @@ chk otp-verify "http://127.0.0.1:$P/v1/otp/verify"      200 'token' "${H[@]}" -X
 TOK=$(php -r '$j=json_decode(file_get_contents("/tmp/body"),true);echo $j["token"]??"";')
 chk me         "http://127.0.0.1:$P/v1/me"              200 '09123334444' "${H[@]}" -H "Authorization: Bearer $TOK"
 chk admin      "http://127.0.0.1:$Q/"                   200 'ورود مدیر'
-if grep -E "PHP (Fatal|Parse|Warning)" /tmp/php-api.log /tmp/php-adm.log; then echo "::error::PHP errors in log"; exit 1; fi
+if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
