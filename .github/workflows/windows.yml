@@ -17,6 +17,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: desktop/src-tauri }
+      # صفحه‌های برنامه داخل نصب‌کننده (تا بدون سرور و اینترنت هم باز شود): آخرین نسخهٔ وب از شاخهٔ dl
+      - name: Bundle app pages
+        shell: bash
+        run: |
+          git fetch -q --depth 1 origin dl
+          git show origin/dl:web.zip > "$RUNNER_TEMP/web.zip"
+          TAG=$(git show origin/dl:version.json | python -c "import json,sys;print(json.load(sys.stdin)['tag'])")
+          python - "$RUNNER_TEMP/web.zip" desktop/src-tauri/ui "$TAG" <<'PY'
+          import sys,zipfile,hashlib,json,os,re
+          z,d,tag=sys.argv[1],sys.argv[2],sys.argv[3]
+          os.makedirs(d,exist_ok=True);files={}
+          with zipfile.ZipFile(z) as f:
+              for n in f.namelist():
+                  if n.endswith('/') or '..' in n or n.startswith('/') or not re.match(r'^[A-Za-z0-9_./\-]{1,120}$',n): continue
+                  if not re.search(r'\.(html|js|css|woff2?|ttf|otf|png|jpe?g|webp|svg|ico|json|txt)$',n,re.I): continue
+                  b=f.read(n);p=os.path.join(d,n);os.makedirs(os.path.dirname(p),exist_ok=True);open(p,'wb').write(b)
+                  files[n]=[len(b),hashlib.sha256(b).hexdigest()]
+          json.dump({'tag':tag,'files':dict(sorted(files.items()))},open(os.path.join(d,'manifest.json'),'w'))
+          print(tag,len(files),'files')
+          PY
       - name: Build installer
         shell: bash
         working-directory: desktop

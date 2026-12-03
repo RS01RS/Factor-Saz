@@ -246,7 +246,8 @@ pub struct Req { pub method: String, pub path: String, pub query: String, pub to
 pub struct Res { pub code: u16, pub ctype: &'static str, pub body: Vec<u8> }
 fn txt(code: u16, s: String) -> Res { Res { code, ctype: "text/plain; charset=utf-8", body: s.into_bytes() } }
 
-fn serve(mut c: TcpStream) -> std::io::Result<()> {
+fn serve(c: TcpStream) -> std::io::Result<()> { serve_with(c, route) }
+fn serve_with(mut c: TcpStream, route: fn(&Req) -> Res) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(30)))?;
     let ip = c.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let mut buf = Vec::new(); let mut tmp = [0u8; 8192];
@@ -383,3 +384,63 @@ fn login(r: &Req) -> Res {
     save_tokens(&s);
     txt(200, format!("ok\t{t}\t{}\t{}\t{}\t{}", u.uid, u.name, if u.admin { 1 } else { 0 }, u.perms))
 }
+
+
+// ---------------- صفحه‌های برنامهٔ ویندوز از داخل خود برنامه (فقط روی همین کامپیوتر: 127.0.0.1) ----------------
+pub const UI_PORT: u16 = 8786;
+static UI: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+static UI_RUN: AtomicBool = AtomicBool::new(false);
+const MIG_HTML: &str = r#"<!doctype html><meta charset=utf-8><body dir=rtl style="font-family:Tahoma;padding:40px;background:#f3f6f8">در حال انتقال اطلاعات…
+<script>(async()=>{const inv=(c,a)=>window.__TAURI_INTERNALS__.invoke(c,a);try{const o=JSON.parse(await inv('mig_get')||'{}');let real=false;
+try{const S=JSON.parse(localStorage.getItem('faktor-saz-v1')||'null');real=!!(S&&!S.demo&&((S.invoices||[]).length||(S.parties||[]).length))}catch(e){}
+if(!real&&Object.keys(o).length){for(const k in o){try{localStorage.setItem(k,o[k])}catch(e){}}}await inv('mig_done')}catch(e){}
+location.replace('/?desktop=1')})()</script>"#;
+pub fn ui_dirs() -> Option<&'static (PathBuf, PathBuf)> { UI.get() }
+pub fn ui_start(bundle: PathBuf, hot: PathBuf) -> Result<(), String> {
+    let _ = UI.set((bundle, hot));
+    if UI_RUN.load(Ordering::SeqCst) { return Ok(()); }
+    let l = TcpListener::bind(("127.0.0.1", UI_PORT)).map_err(|e| format!("پورت {UI_PORT} باز نشد: {e}"))?;
+    UI_RUN.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || { for c in l.incoming() { if let Ok(c) = c { std::thread::spawn(move || { let _ = serve_with(c, ui_route); }); } } });
+    Ok(())
+}
+pub fn ui_running() -> bool { UI_RUN.load(Ordering::SeqCst) }
+fn ok_rel(n: &str) -> bool { !n.is_empty() && n.len() <= 120 && !n.contains("..") && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b)) && !n.starts_with('/') }
+fn ui_route(r: &Req) -> Res {
+    if r.method != "GET" { return txt(404, "not found".into()); }
+    if r.path == "/__mig.html" { return Res { code: 200, ctype: "text/html; charset=utf-8", body: MIG_HTML.as_bytes().to_vec() }; }
+    let n = if r.path == "/" || r.path == "/index.html" { "index.html".to_string() } else { r.path.trim_start_matches('/').to_string() };
+    if !ok_rel(&n) { return txt(404, "not found".into()); }
+    let (b, h) = match UI.get() { Some(x) => x, None => return txt(404, "not found".into()) };
+    let hot_ok = h.join("manifest.json").exists();
+    let f = if hot_ok && h.join(&n).is_file() { h.join(&n) } else { b.join(&n) };
+    match std::fs::read(&f) { Ok(body) => Res { code: 200, ctype: ctype(&n), body }, Err(_) => txt(404, "not found".into()) }
+}
+pub fn ui_status() -> String {
+    match UI.get() {
+        Some((b, h)) => std::fs::read_to_string(h.join("manifest.json")).or_else(|_| std::fs::read_to_string(b.join("manifest.json"))).unwrap_or_else(|_| "{}".into()),
+        None => "{}".into(),
+    }
+}
+pub fn ui_put(name: &str, data: &[u8]) -> Result<(), String> {
+    let (_, h) = UI.get().ok_or("no ui")?;
+    if !ok_rel(name) { return Err("bad name".into()); }
+    let p = h.join(".staging").join(name);
+    if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+    std::fs::write(p, data).map_err(|e| e.to_string())
+}
+fn move_tree(from: &PathBuf, to: &PathBuf) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?; let p = e.path(); let t = to.join(e.file_name());
+        if p.is_dir() { move_tree(&p, &t)?; } else { let _ = std::fs::remove_file(&t); std::fs::rename(&p, &t).or_else(|_| std::fs::copy(&p, &t).map(|_| ()))?; }
+    }
+    Ok(())
+}
+pub fn ui_commit(manifest: &str) -> Result<(), String> {
+    let (_, h) = UI.get().ok_or("no ui")?;
+    let st = h.join(".staging");
+    if st.is_dir() { move_tree(&st, h).map_err(|e| e.to_string())?; let _ = std::fs::remove_dir_all(&st); }
+    std::fs::write(h.join("manifest.json"), manifest).map_err(|e| e.to_string())
+}
+pub fn ui_reset() { if let Some((_, h)) = UI.get() { let _ = std::fs::remove_dir_all(h); } }

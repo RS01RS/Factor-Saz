@@ -1,27 +1,38 @@
 <!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>تضمین تراز</title>
-<style>body{font-family:Tahoma,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f3f6f8;color:#123}div.c{text-align:center;max-width:460px}button{font:inherit;padding:10px 22px;border:0;border-radius:10px;background:#0f7f78;color:#fff;cursor:pointer;margin:4px}button.o{background:#fff;color:#0f7f78;border:1px solid #0f7f78}input{font:inherit;padding:9px 12px;border:1px solid #bcd;border-radius:10px;direction:ltr;text-align:center;width:220px}#lan{display:none;margin-top:14px;background:#fff;border-radius:14px;padding:14px}</style></head>
-<body><div class="c"><h2>تضمین تراز</h2><p id="t">در حال اتصال به سرور…</p><p id="m" style="color:#a33"></p>
-<div id="b" style="display:none"><button onclick="go(1)">تلاش دوباره (اینترنت)</button><button class="o" onclick="showLan()">🖧 اتصال به سرور شبکه</button></div>
+<style>body{font-family:Tahoma,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f3f6f8;color:#123}div.c{text-align:center;max-width:480px;padding:0 16px}button{font:inherit;padding:10px 22px;border:0;border-radius:10px;background:#0f7f78;color:#fff;cursor:pointer;margin:4px}button.o{background:#fff;color:#0f7f78;border:1px solid #0f7f78}input{font:inherit;padding:9px 12px;border:1px solid #bcd;border-radius:10px;direction:ltr;text-align:center;width:220px}#lan{display:none;margin-top:14px;background:#fff;border-radius:14px;padding:14px}small{color:#678}</style></head>
+<body><div class="c"><h2>تضمین تراز</h2><p id="t">در حال باز شدن…</p><p id="m" style="color:#a33"></p>
+<div id="b" style="display:none"><button onclick="go(1)">باز کردن برنامه</button><button class="o" onclick="showLan()">🖧 اتصال به سرور شبکه</button><br><small><a href="#" onclick="resetUi();return false">برگشت به نسخهٔ اصلی صفحه‌ها (اگر برنامه درست باز نمی‌شود)</a></small></div>
 <div id="lan"><p style="margin:0 0 8px">آدرس کامپیوتر سرور شبکه (روی سرور در «همکاران و همگام‌سازی ← شبکهٔ محلی» نوشته شده):</p>
-<input id="a" placeholder="192.168.1.10"><br><button onclick="useLan()">اتصال</button><button class="o" onclick="forget()">حالت اینترنتی</button><p id="lm" style="color:#a33"></p></div></div>
-<script>const H=['app.tazmintaraz.ir','app.tazminhesabdari.ir','app.taraztazmin.ir','tazmintaraz.ir','tazminhesabdari.ir','taraztazmin.ir'];
+<input id="a" placeholder="192.168.1.10"><br><button onclick="useLan()">اتصال</button><button class="o" onclick="forget()">کار روی همین کامپیوتر</button><p id="lm" style="color:#a33"></p></div></div>
+<script>const H=['app.tazmintaraz.ir','app.tazminhesabdari.ir','app.taraztazmin.ir'];
 const $=i=>document.getElementById(i);const inv=(c,a)=>window.__TAURI_INTERNALS__.invoke(c,a);
 const to=(p,ms)=>Promise.race([p,new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),ms))]);
+const ls={g:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},s:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 async function ping(a){try{const r=await to(fetch('http://'+a+':8787/lan/ping',{cache:'no-store'}),4000);return (await r.text()).startsWith('tazmin-lan')}catch(e){return false}}
+async function host(){const last=ls.g('api');const L=last?[last,...H.filter(h=>h!==last)]:H;for(const h of L){try{await to(fetch('https://'+h+'/v1/ping?t='+Date.now(),{mode:'no-cors',cache:'no-store'}),6000);ls.s('api',h);return h}catch(e){}}return ''}
 function fail(t){$('m').textContent=t;$('b').style.display='block'}
 function showLan(){$('lan').style.display='block';inv('lan_client_get').then(a=>{if(a)$('a').value=a}).catch(()=>{});$('a').focus()}
 async function useLan(){const a=$('a').value.trim().replace(/^https?:\/\//,'').replace(/[:/].*$/,'');if(!/^[A-Za-z0-9.\-]{1,64}$/.test(a))return $('lm').textContent='آدرس درست نیست';
   $('lm').textContent='در حال بررسی…';if(!await ping(a))return $('lm').textContent='سرور پیدا نشد. کامپیوتر سرور روشن است و برنامه‌اش باز است؟';
   try{await inv('lan_client_set',{addr:a})}catch(e){}location.replace('http://'+a+':8787/?desktop=1')}
 async function forget(){try{await inv('lan_client_set',{addr:''})}catch(e){}$('lan').style.display='none';go(1)}
-async function go(force){$('m').textContent='';$('b').style.display='none';
+async function resetUi(){try{await inv('ui_reset')}catch(e){}go(1)}
+async function go(force){$('m').textContent='';$('b').style.display='none';const menu=location.search.includes('menu=1')&&!force;
+  // ۱) این کامپیوتر کلاینت سرور شبکه است
   let cl='';try{cl=await inv('lan_client_get')}catch(e){}
-  if(cl&&!force&&!location.search.includes('menu=1')){$('t').textContent='اتصال به سرور شبکه ('+cl+')…';if(await ping(cl))return location.replace('http://'+cl+':8787/?desktop=1');
-    fail('سرور شبکه ('+cl+') پیدا نشد. کامپیوتر سرور روشن است و برنامه‌اش باز است؟');showLan();return}
-  if(location.search.includes('menu=1')&&!force){$('t').textContent='با اینترنت کار می‌کنی یا به سرور شبکه وصل می‌شوی؟';$('b').style.display='block';return}
-  $('t').textContent='در حال اتصال به سرور…';
-  for(const h of H){try{await to(fetch('https://'+h+'/v1/ping?t='+Date.now(),{mode:'no-cors',cache:'no-store'}),8000);location.replace('https://'+h+'/app/?desktop=1');return}catch(e){}}
-  // بدون اینترنت: اگر همین کامپیوتر سرور شبکه است، برنامه از سرور شبکهٔ خودش باز می‌شود
-  try{const p=(await inv('lan_status')).split('\t');if(p[0]==='1'&&p[5]==='1'){$('t').textContent='اینترنت وصل نیست؛ برنامه از سرور شبکهٔ همین کامپیوتر باز می‌شود…';return setTimeout(()=>location.replace('http://127.0.0.1:8787/?desktop=1'),900)}}catch(e){}
-  fail('اتصال به اینترنت برقرار نشد. اینترنت را بررسی کن، یا اگر در مغازه سرور شبکه دارید به آن وصل شو.')}
+  if(cl&&!force&&!menu){$('t').textContent='اتصال به سرور شبکه ('+cl+')…';if(await ping(cl))return location.replace('http://'+cl+':8787/?desktop=1');
+    fail('سرور شبکه ('+cl+') پیدا نشد. کامپیوتر سرور روشن است و برنامه‌اش باز است؟ یا روی همین کامپیوتر کار کن.');showLan();return}
+  if(menu){$('t').textContent='روی همین کامپیوتر کار می‌کنی یا به سرور شبکه وصل می‌شوی؟';$('b').style.display='block';return}
+  // ۲) صفحه‌های داخل خود برنامه (بدون نیاز به سرور و اینترنت)
+  let st=['0','0','0'];try{st=(await inv('ui_info')).split('\t')}catch(e){}
+  $('t').textContent='در حال باز شدن…';
+  if(st[0]==='1'&&st[2]==='1'&&st[1]==='1'){const l=ls.g('api');return location.replace('http://127.0.0.1:8786/?desktop=1'+(l?'&api='+l:''))}
+  const h=navigator.onLine?await host():'';
+  if(st[0]==='1'&&st[2]==='1'){
+    // یک بار: انتقال اطلاعات نسخهٔ قبلی (که صفحه‌هایش روی سرور بود) به همین برنامه
+    if(st[1]!=='1'&&h){$('t').textContent='انتقال اطلاعات نسخهٔ قبلی…';return location.replace('https://'+h+'/app/?desktop=1&migrate=1')}
+    return location.replace('http://127.0.0.1:8786/?desktop=1'+(h?'&api='+h:''))}
+  // نصب ناقص: مثل قبل از سرور
+  if(h)return location.replace('https://'+h+'/app/?desktop=1');
+  fail('برنامه باز نشد و اینترنت هم وصل نیست. یک بار برنامه را دوباره نصب کن، یا اگر سرور شبکه دارید به آن وصل شو.')}
 go();</script></body></html>

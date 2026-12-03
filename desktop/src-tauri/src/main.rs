@@ -159,12 +159,44 @@ fn lan_client_set(addr: String) -> Result<(), String> {
 #[tauri::command]
 fn lan_client_get() -> String { std::fs::read_to_string(lan_dir().join("client.txt")).unwrap_or_default().trim().to_string() }
 
+// ---------------- صفحه‌های داخل برنامه و انتقال اطلاعات نسخهٔ قبلی ----------------
+fn app_data() -> std::path::PathBuf {
+    let b = std::env::var("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(|_| base_dir());
+    let d = b.join("TazminTaraz"); let _ = std::fs::create_dir_all(&d); d
+}
+fn bundle_dir() -> std::path::PathBuf {
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_default();
+    for c in [exe.join("ui"), exe.join("resources").join("ui"), exe.join("_up_").join("ui")] { if c.join("index.html").is_file() { return c; } }
+    exe.join("ui")
+}
+#[tauri::command]
+fn ui_info() -> String {
+    let b = bundle_dir();
+    format!("{}\t{}\t{}", if lan::ui_running() { 1 } else { 0 }, if app_data().join("migrated").exists() { 1 } else { 0 }, if b.join("index.html").is_file() || app_data().join("ui").join("manifest.json").exists() { 1 } else { 0 })
+}
+#[tauri::command]
+fn ui_status() -> String { lan::ui_status() }
+#[tauri::command]
+fn ui_put(name: String, data: String) -> Result<(), String> { let b = B64.decode(data.as_bytes()).map_err(|e| e.to_string())?; lan::ui_put(&name, &b) }
+#[tauri::command]
+fn ui_commit(manifest: String) -> Result<(), String> { lan::ui_commit(&manifest) }
+#[tauri::command]
+fn ui_reset() { lan::ui_reset() }
+#[tauri::command]
+fn mig_put(data: String) -> Result<(), String> { std::fs::write(app_data().join("mig.json"), data).map_err(|e| e.to_string()) }
+#[tauri::command]
+fn mig_get() -> String { std::fs::read_to_string(app_data().join("mig.json")).unwrap_or_default() }
+#[tauri::command]
+fn mig_done() { let _ = std::fs::write(app_data().join("migrated"), "1"); }
+
 fn main() {
     // اگر این کامپیوتر سرور شبکه است، سرور همراه برنامه بالا بیاید (حتی بدون اینترنت)
     { let d = lan_dir(); if lan::enabled(&d) { let _ = lan::start(d); } }
+    let _ = lan::ui_start(bundle_dir(), app_data().join("ui"));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial, fs_save, fs_reveal, open_url,
-            lan_start, lan_stop, lan_status, lan_users, lan_cache, lan_req, lan_client_set, lan_client_get])
+            lan_start, lan_stop, lan_status, lan_users, lan_cache, lan_req, lan_client_set, lan_client_get,
+            ui_info, ui_status, ui_put, ui_commit, ui_reset, mig_put, mig_get, mig_done])
         .run(tauri::generate_context!())
         .expect("error while running Tazmin Taraz");
 }
