@@ -422,66 +422,163 @@ LG
 chmod 755 /usr/local/bin/tazmin-admin-pass /usr/local/bin/tazmin-info /usr/local/bin/tazmin-check /usr/local/bin/tazmin-logs /usr/local/bin/tazmin-backup /usr/local/bin/tazmin-restore
 cat > /usr/local/bin/tazmin-mail <<'ML'
 #!/usr/bin/env bash
-# سرور ایمیل فقط-ارسال روی همین سرور (Postfix + امضای DKIM) برای ایمیل به مشتری‌ها
-#   sudo tazmin-mail            راه‌اندازی (یک بار)
-#   sudo tazmin-mail check      بررسی رکوردهای DNS
-#   sudo tazmin-mail test a@b   ارسال ایمیل آزمایشی
-#   sudo tazmin-mail dns        نمایش دوبارهٔ رکوردهای DNS
+# سرور ایمیل تضمین تراز روی همین سرور:
+#   info@ و support@ صندوق کامل (خواندن در Gmail، Outlook یا برنامهٔ ایمیل گوشی، و ارسال از همان نشانی)
+#   support@ هر ایمیل رسیده را تیکت پشتیبانی هم می‌کند؛ no-reply@ فقط برای ایمیل‌های خودکار برنامه است
+#   sudo tazmin-mail              راه‌اندازی یا تکمیل (هر بار امن است)
+#   sudo tazmin-mail check        بررسی DNS و سرویس‌ها
+#   sudo tazmin-mail dns          نمایش دوبارهٔ رکوردهای DNS
+#   sudo tazmin-mail cert         گرفتن گواهی SSL برای mail.دامنه (بعد از اضافه کردن رکورد A)
+#   sudo tazmin-mail pass info    عوض کردن رمز صندوق info (یا support)
+#   sudo tazmin-mail test a@b.c   ارسال ایمیل آزمایشی
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن: sudo tazmin-mail"; exit 1; }
-APP=/var/www/tazmin; CF=/etc/tazmin-mail.conf; SEL=tazmin
+APP=/var/www/tazmin; CF=/etc/tazmin-mail.conf; SEL=tazmin; USERS=/etc/dovecot/tazmin-users
 g(){ echo -e "\e[32m✓\e[0m $*"; }; w(){ echo -e "\e[33m⚠\e[0m $*"; }; b(){ echo -e "\e[31m✗\e[0m $*"; }
 IP=$(curl -4 -fsS --max-time 8 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
-[ -f "$CF" ] && . "$CF"
-show_dns(){ . "$CF"; local K; K=$(tr -d '\n' < /etc/opendkim/keys/$MD/$SEL.txt | sed -E 's/.*\(\s*//; s/\s*\).*//; s/"\s*"//g; s/"//g; s/\s+/ /g')
-  echo; echo "════════ این ۳ رکورد را در DNS دامنهٔ $MD اضافه کن (پنل دامنه یا Cloudflare/آروان) ════════"
-  echo "۱) SPF   نوع TXT   نام: @"
-  echo "        v=spf1 ip4:$IP ~all"
-  echo "        (اگر از قبل رکوردی که با v=spf1 شروع می‌شود داری، رکورد دوم نساز؛ فقط  ip4:$IP  را قبل از ~all یا -all اضافه کن)"
-  echo "۲) DKIM  نوع TXT   نام: $SEL._domainkey"
-  echo "        $K"
-  echo "۳) DMARC نوع TXT   نام: _dmarc"
-  echo "        v=DMARC1; p=none; adkim=r; aspf=r"
-  echo; echo "۴) نشانی معکوس (PTR): در پنل شرکت سرور (VPS)، Reverse DNS آی‌پی $IP را بگذار:  $MD"
-  echo "   (بدون این، Gmail بیشتر ایمیل‌ها را اسپم می‌کند)"
-  echo "بعد از اضافه کردن (ممکن است تا چند ساعت طول بکشد):  sudo tazmin-mail check"; }
+MD=""; [ -f "$CF" ] && . "$CF"
+need(){ [ -n "$MD" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }; }
+dkim_txt(){ tr -d '\n' < /etc/opendkim/keys/$MD/$SEL.txt | sed -E 's/.*\(\s*//; s/\s*\).*//; s/"\s*"//g; s/"//g; s/\s+/ /g'; }
+show_dns(){ need
+  echo; echo "════════ این رکوردها را در DNS دامنهٔ $MD اضافه کن (پنل دامنه، Cloudflare یا آروان) ════════"
+  echo "۱) A      نام: mail              مقدار: $IP        (در Cloudflare/آروان: پروکسی/ابر خاموش، فقط DNS)"
+  echo "۲) MX     نام: @                 مقدار: mail.$MD    اولویت: 10"
+  echo "۳) TXT    نام: @   (SPF)        مقدار: v=spf1 mx ip4:$IP ~all"
+  echo "         (اگر رکوردی که با v=spf1 شروع می‌شود داری، دومی نساز؛ همان را این‌طور کن)"
+  echo "۴) TXT    نام: $SEL._domainkey   مقدار:"
+  echo "         $(dkim_txt)"
+  echo "۵) TXT    نام: _dmarc            مقدار: v=DMARC1; p=none; rua=mailto:info@$MD"
+  echo; echo "۶) در پنل شرکت سرور (VPS): Reverse DNS (PTR) آی‌پی $IP  ←  mail.$MD"
+  echo; echo "بعد از اضافه کردن (تا چند ساعت طول می‌کشد):  sudo tazmin-mail cert   سپس   sudo tazmin-mail check"; }
+show_client(){ need
+  echo; echo "════════ تنظیم در برنامهٔ ایمیل (گوشی، Outlook، Thunderbird یا Gmail) ════════"
+  echo "نام کاربری: نشانی کامل (info@$MD یا support@$MD)   رمز: همان که این‌جا گذاشتی"
+  echo "دریافت IMAP:  mail.$MD   پورت 993   SSL/TLS"
+  echo "دریافت POP3:  mail.$MD   پورت 995   SSL/TLS   (برای «دریافت ایمیل از حساب دیگر» در Gmail)"
+  echo "ارسال SMTP:   mail.$MD   پورت 587   STARTTLS   با همان نام کاربری و رمز"; }
+setpass(){ local u="$1" p1 p2
+  while true; do read -rsp "رمز صندوق $u@$MD (حداقل ۱۰ نویسه): " p1; echo; [ ${#p1} -ge 10 ] || { w "کوتاه است"; continue; }
+    read -rsp "تکرار رمز: " p2; echo; [ "$p1" = "$p2" ] && break; w "تکرار یکی نیست"; done
+  local h; h=$(doveadm pw -s SHA512-CRYPT -p "$p1"); touch "$USERS"; sed -i "/^$u@$MD:/d" "$USERS"; echo "$u@$MD:$h" >> "$USERS"
+  chown root:dovecot "$USERS"; chmod 640 "$USERS"; g "رمز $u@$MD ذخیره شد"; }
+mkcert(){ need
+  local A; A=$(dig +short A "mail.$MD" @1.1.1.1 | tail -1)
+  if [ "$A" != "$IP" ]; then w "رکورد A برای mail.$MD هنوز به $IP نمی‌رسد (${A:-ندارد})؛ فعلاً گواهی موقت. بعد از DNS بزن: sudo tazmin-mail cert"; return 1; fi
+  mkdir -p /var/www/letsencrypt
+  cat > /etc/nginx/conf.d/tazmin-mail.conf <<NG
+server { listen 80; server_name mail.$MD; location /.well-known/acme-challenge/ { root /var/www/letsencrypt; } location / { return 404; } }
+NG
+  nginx -t >/dev/null 2>&1 && systemctl reload nginx
+  certbot certonly --webroot -w /var/www/letsencrypt -d "mail.$MD" --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring >/dev/null 2>&1 || { b "گرفتن گواهی برای mail.$MD نشد"; return 1; }
+  mkdir -p /etc/letsencrypt/renewal-hooks/deploy; printf '#!/bin/sh\nsystemctl reload postfix dovecot 2>/dev/null || true\n' > /etc/letsencrypt/renewal-hooks/deploy/tazmin-mail.sh; chmod 755 /etc/letsencrypt/renewal-hooks/deploy/tazmin-mail.sh
+  usecert "/etc/letsencrypt/live/mail.$MD/fullchain.pem" "/etc/letsencrypt/live/mail.$MD/privkey.pem"; g "گواهی SSL برای mail.$MD"; }
+usecert(){ postconf -e "smtpd_tls_cert_file = $1" "smtpd_tls_key_file = $2"
+  sed -i '/^ssl_cert =/d; /^ssl_key =/d' /etc/dovecot/local.conf 2>/dev/null; printf 'ssl_cert = <%s\nssl_key = <%s\n' "$1" "$2" >> /etc/dovecot/local.conf
+  systemctl reload postfix dovecot 2>/dev/null || systemctl restart postfix dovecot; }
 case "${1:-setup}" in
-dns) [ -f "$CF" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }; show_dns; exit 0;;
-check) [ -f "$CF" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }
-  command -v dig >/dev/null || apt-get install -y -qq dnsutils >/dev/null 2>&1
-  s=$(dig +short TXT "$MD" @1.1.1.1 | tr -d '"' | grep -i 'v=spf1' || true)
-  if echo "$s" | grep -q "$IP"; then g "SPF درست است"; elif [ -n "$s" ]; then w "SPF هست ولی آی‌پی $IP در آن نیست: $s"; else b "SPF پیدا نشد"; fi
-  d=$(dig +short TXT "$SEL._domainkey.$MD" @1.1.1.1 | tr -d '" ' || true)
-  k=$(tr -d '\n' < /etc/opendkim/keys/$MD/$SEL.txt | sed -E 's/.*\(\s*//; s/\s*\).*//; s/"\s*"//g; s/"//g' | grep -o 'p=[^ ;]*')
-  if [ -n "$d" ] && echo "$d" | grep -qF "${k:0:60}"; then g "DKIM درست است"; elif [ -n "$d" ]; then w "DKIM هست ولی با کلید این سرور یکی نیست"; else b "DKIM پیدا نشد"; fi
-  m=$(dig +short TXT "_dmarc.$MD" @1.1.1.1 | tr -d '"' || true); [ -n "$m" ] && g "DMARC: $m" || w "DMARC پیدا نشد (اختیاری ولی توصیه‌شده)"
-  p=$(dig +short -x "$IP" @1.1.1.1 | sed 's/\.$//'); [ "$p" = "$MD" ] && g "PTR درست است" || w "PTR (Reverse DNS) آی‌پی: ${p:-ندارد} — باید $MD باشد"
-  exit 0;;
-test) [ -f "$CF" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }; TO="${2:-}"; [[ "$TO" =~ ^[^@\ ]+@[^@\ ]+\.[a-z]{2,}$ ]] || { echo "مثال: sudo tazmin-mail test you@gmail.com"; exit 1; }
-  printf 'Subject: =?UTF-8?B?%s?=\nFrom: no-reply@%s\nTo: %s\nContent-Type: text/plain; charset=UTF-8\n\n%s\n' "$(printf 'آزمایش ایمیل تضمین تراز' | base64 -w0)" "$MD" "$TO" "اگر این ایمیل را می‌بینی، سرور ایمیل کار می‌کند ✅" | sendmail -f "no-reply@$MD" "$TO"
-  sleep 4; tail -n 4 /var/log/mail.log 2>/dev/null | grep -E "to=<$TO>" | tail -1 | grep -o 'status=[a-z]*.*' | head -c 300; echo
+dns) show_dns; show_client; exit 0;;
+cert) mkcert; exit $?;;
+pass) need; [[ "${2:-}" =~ ^(info|support)$ ]] || { echo "مثال: sudo tazmin-mail pass info"; exit 1; }; setpass "$2"; exit 0;;
+check) need
+  for s in postfix opendkim dovecot; do systemctl is-active --quiet $s && g "$s روشن" || b "$s خاموش (journalctl -u $s)"; done
+  a=$(dig +short A "mail.$MD" @1.1.1.1 | tail -1); [ "$a" = "$IP" ] && g "A: mail.$MD → $IP" || b "A برای mail.$MD: ${a:-ندارد} (باید $IP)"
+  m=$(dig +short MX "$MD" @1.1.1.1 | awk '{print $2}' | sed 's/\.$//'); echo "$m" | grep -qx "mail.$MD" && g "MX درست است" || b "MX: ${m:-ندارد} (باید mail.$MD)"
+  s=$(dig +short TXT "$MD" @1.1.1.1 | tr -d '"' | grep -i 'v=spf1' || true); if echo "$s" | grep -qE "$IP|(^| )mx( |$)"; then g "SPF: $s"; elif [ -n "$s" ]; then w "SPF هست ولی این سرور در آن نیست: $s"; else b "SPF پیدا نشد"; fi
+  d=$(dig +short TXT "$SEL._domainkey.$MD" @1.1.1.1 | tr -d '" '); k=$(dkim_txt | grep -o 'p=[^ ;]*')
+  [ -n "$d" ] && echo "$d" | grep -qF "${k:0:60}" && g "DKIM درست است" || b "DKIM پیدا نشد یا با کلید این سرور یکی نیست"
+  r=$(dig +short TXT "_dmarc.$MD" @1.1.1.1 | tr -d '"'); [ -n "$r" ] && g "DMARC: $r" || w "DMARC پیدا نشد"
+  p=$(dig +short -x "$IP" @1.1.1.1 | sed 's/\.$//'); [ "$p" = "mail.$MD" ] && g "PTR درست است" || w "PTR آی‌پی: ${p:-ندارد} — در پنل شرکت سرور بگذار mail.$MD"
+  [ -f "/etc/letsencrypt/live/mail.$MD/fullchain.pem" ] && g "گواهی SSL معتبر mail.$MD" || w "گواهی موقت است؛ بعد از رکورد A بزن: sudo tazmin-mail cert"
+  for pt in 25 587 993 995; do timeout 4 bash -c "exec 3<>/dev/tcp/127.0.0.1/$pt" 2>/dev/null && g "پورت $pt باز" || b "پورت $pt جواب نمی‌دهد"; done
+  echo "صف ارسال: $(mailq | tail -1)"; exit 0;;
+test) need; TO="${2:-}"; [[ "$TO" =~ ^[^@\ ]+@[^@\ ]+\.[a-z]{2,}$ ]] || { echo "مثال: sudo tazmin-mail test you@gmail.com"; exit 1; }
+  printf 'Subject: =?UTF-8?B?%s?=\nFrom: no-reply@%s\nReply-To: support@%s\nTo: %s\nContent-Type: text/plain; charset=UTF-8\n\n%s\n' "$(printf 'آزمایش ایمیل تضمین تراز' | base64 -w0)" "$MD" "$MD" "$TO" "اگر این ایمیل را می‌بینی، سرور ایمیل کار می‌کند ✅" | sendmail -f "no-reply@$MD" "$TO"
+  sleep 5; grep -E "to=<$TO>" /var/log/mail.log 2>/dev/null | tail -1 | grep -o 'status=.*' | head -c 300; echo
   echo "ایمیل را (پوشهٔ اسپم را هم) نگاه کن. اگر status=sent نبود، خروجی بالا را برای پشتیبانی بفرست."; exit 0;;
 esac
-# ---------- راه‌اندازی ----------
+# ================= راه‌اندازی =================
 DEF=${MD:-$(sed 's/^api\.//' "$APP/tazmin_app/.domain" 2>/dev/null)}; DEF=${DEF:-tazmintaraz.ir}
-read -rp "دامنهٔ ایمیل فرستنده [$DEF]: " MD; MD=${MD:-$DEF}; MD=$(echo "$MD" | tr 'A-Z' 'a-z' | sed 's#^https\?://##; s#/.*##; s/^www\.//')
+read -rp "دامنهٔ ایمیل [$DEF]: " X; MD=${X:-$DEF}; MD=$(echo "$MD" | tr 'A-Z' 'a-z' | sed 's#^https\?://##; s#/.*##; s/^www\.//')
 [[ "$MD" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || { b "دامنه درست نیست"; exit 1; }
-echo "… بررسی باز بودن پورت ۲۵ (ارسال ایمیل به بیرون)"
+echo "… بررسی پورت ۲۵ خروجی"
 OPEN=0; for h in gmail-smtp-in.l.google.com mx.yandex.ru mta5.am0.yahoodns.net; do timeout 8 bash -c "exec 3<>/dev/tcp/$h/25 && head -c 3 <&3" 2>/dev/null | grep -q 220 && { OPEN=1; break; }; done
-if [ $OPEN = 0 ]; then b "پورت ۲۵ این سرور به بیرون بسته است (شرکت سرور جلوی ارسال ایمیل را گرفته)."
-  echo "  راه حل: از پشتیبانی شرکت سرور بخواه «پورت ۲۵ خروجی» را باز کند، بعد دوباره بزن: sudo tazmin-mail"
-  echo "  یا در پنل مدیریت ← ایمیل، مشخصات SMTP یک هاست cPanel (مثلاً همان هاست تضمین نت) را وارد کن."; exit 1; fi
-g "پورت ۲۵ باز است"
+if [ $OPEN = 0 ]; then b "پورت ۲۵ این سرور به بیرون بسته است؛ شرکت سرور جلوی ارسال ایمیل را گرفته."
+  echo "  از پشتیبانی شرکت سرور بخواه «پورت ۲۵ خروجی (SMTP)» را باز کند، بعد دوباره بزن: sudo tazmin-mail"; exit 1; fi
+g "پورت ۲۵ خروجی باز است"
 export DEBIAN_FRONTEND=noninteractive
-echo "postfix postfix/mailname string $MD" | debconf-set-selections
+echo "postfix postfix/mailname string mail.$MD" | debconf-set-selections
 echo "postfix postfix/main_mailer_type string 'Internet Site'" | debconf-set-selections
-apt-get install -y -qq postfix opendkim opendkim-tools mailutils dnsutils >/dev/null 2>&1 || { b "نصب Postfix انجام نشد"; exit 1; }
-g "Postfix و OpenDKIM نصب شد"
-echo "$MD" > /etc/mailname
-postconf -e "myhostname = $MD" "mydomain = $MD" "myorigin = $MD" "inet_interfaces = loopback-only" "inet_protocols = ipv4" "mydestination = localhost" \
-  "smtp_tls_security_level = may" "smtp_tls_loglevel = 1" "smtpd_relay_restrictions = permit_mynetworks, reject" "mynetworks = 127.0.0.0/8" \
-  "milter_default_action = accept" "milter_protocol = 6" "smtpd_milters = inet:127.0.0.1:8891" "non_smtpd_milters = inet:127.0.0.1:8891" \
-  "message_size_limit = 10240000" "smtp_helo_name = $MD" "disable_vrfy_command = yes"
+apt-get install -y -qq postfix opendkim opendkim-tools dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd mailutils dnsutils ssl-cert >/dev/null 2>&1 || { b "نصب بسته‌ها انجام نشد (apt)"; exit 1; }
+g "Postfix، Dovecot و OpenDKIM نصب شد"
+echo "MD=$MD" > "$CF"
+id vmail >/dev/null 2>&1 || { groupadd -g 5000 vmail 2>/dev/null || groupadd vmail; useradd -u 5000 -g vmail -s /usr/sbin/nologin -d /var/vmail -m vmail 2>/dev/null || useradd -g vmail -s /usr/sbin/nologin -d /var/vmail -m vmail; }
+VU=$(id -u vmail); VG=$(id -g vmail); mkdir -p /var/vmail; chown -R vmail:vmail /var/vmail; chmod 750 /var/vmail
+# ---- رمز صندوق‌ها ----
+for u in info support; do grep -q "^$u@$MD:" "$USERS" 2>/dev/null && g "صندوق $u@$MD از قبل هست (برای عوض کردن رمز: sudo tazmin-mail pass $u)" || setpass $u; done
+# ---- Dovecot ----
+sed -i 's/^!include auth-system.conf.ext/#!include auth-system.conf.ext/' /etc/dovecot/conf.d/10-auth.conf
+cat > /etc/dovecot/local.conf <<DC
+protocols = imap pop3 lmtp
+listen = *
+mail_location = maildir:/var/vmail/%d/%n
+mail_uid = $VU
+mail_gid = $VG
+first_valid_uid = $VU
+last_valid_uid = $VU
+disable_plaintext_auth = yes
+auth_mechanisms = plain login
+ssl = required
+ssl_min_protocol = TLSv1.2
+passdb {
+  driver = passwd-file
+  args = scheme=SHA512-CRYPT username_format=%u $USERS
+}
+userdb {
+  driver = static
+  args = uid=$VU gid=$VG home=/var/vmail/%d/%n
+}
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
+protocol lmtp {
+  postmaster_address = postmaster@$MD
+}
+DC
+# ---- Postfix ----
+printf 'info@%s OK\nsupport@%s OK\n' "$MD" "$MD" > /etc/postfix/tz_vmailbox
+printf 'no-reply@%s devnull@localhost\npostmaster@%s info@%s\nabuse@%s info@%s\nsupport@%s support@%s, ticket@tickets.tazmin\n' "$MD" "$MD" "$MD" "$MD" "$MD" "$MD" "$MD" > /etc/postfix/tz_valias
+printf 'tickets.tazmin tzticket:\n' > /etc/postfix/tz_transport
+printf 'info@%s info@%s\nsupport@%s support@%s\n' "$MD" "$MD" "$MD" "$MD" > /etc/postfix/tz_senders
+grep -q '^devnull:' /etc/aliases || echo 'devnull: /dev/null' >> /etc/aliases
+for f in tz_vmailbox tz_valias tz_transport tz_senders; do postmap /etc/postfix/$f; done; newaliases
+echo "mail.$MD" > /etc/mailname
+postconf -e "myhostname = mail.$MD" "mydomain = $MD" "myorigin = $MD" "inet_interfaces = all" "inet_protocols = ipv4" "mydestination = localhost" \
+  "virtual_mailbox_domains = $MD" "virtual_mailbox_maps = hash:/etc/postfix/tz_vmailbox" "virtual_alias_maps = hash:/etc/postfix/tz_valias" \
+  "virtual_transport = lmtp:unix:private/dovecot-lmtp" "transport_maps = hash:/etc/postfix/tz_transport" "tzticket_destination_recipient_limit = 1" \
+  "smtpd_tls_security_level = may" "smtp_tls_security_level = may" "smtpd_tls_mandatory_protocols = !SSLv2,!SSLv3,!TLSv1,!TLSv1.1" "smtpd_tls_protocols = !SSLv2,!SSLv3,!TLSv1,!TLSv1.1" \
+  "smtpd_sasl_type = dovecot" "smtpd_sasl_path = private/auth" "smtpd_sasl_auth_enable = no" "smtpd_sender_login_maps = hash:/etc/postfix/tz_senders" \
+  "mynetworks = 127.0.0.0/8" "smtpd_helo_required = yes" "disable_vrfy_command = yes" "message_size_limit = 26214400" "smtp_helo_name = mail.$MD" \
+  "smtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination" \
+  "smtpd_recipient_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination, reject_non_fqdn_recipient, reject_unknown_recipient_domain" \
+  "smtpd_sender_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_non_fqdn_sender, reject_unknown_sender_domain" \
+  "milter_default_action = accept" "milter_protocol = 6" "smtpd_milters = inet:127.0.0.1:8891" "non_smtpd_milters = inet:127.0.0.1:8891"
+postconf -M submission/inet="submission inet n - y - - smtpd"
+postconf -P "submission/inet/syslog_name=postfix/submission" "submission/inet/smtpd_tls_security_level=encrypt" "submission/inet/smtpd_sasl_auth_enable=yes" \
+  "submission/inet/smtpd_client_restrictions=permit_sasl_authenticated,reject" "submission/inet/smtpd_sender_restrictions=reject_sender_login_mismatch,permit_sasl_authenticated,reject" \
+  "submission/inet/smtpd_recipient_restrictions=permit_sasl_authenticated,reject" "submission/inet/smtpd_relay_restrictions=permit_sasl_authenticated,reject"
+postconf -M tzticket/unix="tzticket unix - n n - 2 pipe flags=Rq user=www-data argv=/usr/bin/php $APP/tazmin_app/mail_in.php"
+# ---- DKIM ----
 mkdir -p /etc/opendkim/keys/$MD
 [ -f /etc/opendkim/keys/$MD/$SEL.private ] || opendkim-genkey -b 2048 -d "$MD" -D /etc/opendkim/keys/$MD -s $SEL
 chown -R opendkim:opendkim /etc/opendkim; chmod 700 /etc/opendkim/keys/$MD
@@ -501,15 +598,25 @@ OD
 echo "$SEL._domainkey.$MD $MD:$SEL:/etc/opendkim/keys/$MD/$SEL.private" > /etc/opendkim/KeyTable
 echo "*@$MD $SEL._domainkey.$MD" > /etc/opendkim/SigningTable
 printf '127.0.0.1\nlocalhost\n' > /etc/opendkim/TrustedHosts
-# اوبونتو سوکت را از /etc/default/opendkim هم می‌خواند؛ همان را یکی کن
 if [ -f /etc/default/opendkim ]; then sed -i '/^SOCKET=/d' /etc/default/opendkim; echo 'SOCKET=inet:8891@127.0.0.1' >> /etc/default/opendkim; fi
 [ -x /lib/opendkim/opendkim.service.generate ] && /lib/opendkim/opendkim.service.generate >/dev/null 2>&1 && systemctl daemon-reload
-systemctl enable --now opendkim >/dev/null 2>&1; systemctl restart opendkim postfix
-systemctl is-active --quiet postfix && systemctl is-active --quiet opendkim && g "سرور ایمیل روشن است (فقط از داخل همین سرور ایمیل می‌فرستد؛ از بیرون بسته است)" || { b "Postfix یا OpenDKIM روشن نشد: journalctl -u postfix -u opendkim"; exit 1; }
-echo "MD=$MD" > "$CF"
-# تنظیم برنامه: ارسال از همین سرور
-sudo -u www-data php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; $c = mail_cfg(); $c = array_merge($c, ["on"=>1,"host"=>"127.0.0.1","port"=>25,"sec"=>"none","user"=>"","pass"=>"","from"=>"no-reply@".$argv[1],"name"=>$c["name"] ?: "تضمین تراز"]); setting_set("mail_cfg", json_encode($c, JSON_UNESCAPED_UNICODE)); echo "ok";' "$MD" >/dev/null && g "پنل ← ایمیل روی این سرور تنظیم شد (فرستنده: no-reply@$MD)"
-show_dns
+# ---- گواهی (اگر DNS آماده است گواهی واقعی، وگرنه موقت) ----
+mkcert || usecert /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key
+systemctl enable opendkim dovecot postfix >/dev/null 2>&1; systemctl restart opendkim dovecot postfix
+ok=1; for s in postfix opendkim dovecot; do systemctl is-active --quiet $s || { b "$s روشن نشد: journalctl -u $s -n 30"; ok=0; }; done
+[ $ok = 1 ] && g "سرور ایمیل روشن است"
+# ---- دیوار آتش و fail2ban ----
+for pt in 25 587 993 995; do ufw allow $pt/tcp >/dev/null 2>&1; done; g "پورت‌های ۲۵، ۵۸۷، ۹۹۳ و ۹۹۵ باز شد"
+cat > /etc/fail2ban/jail.d/tazmin-mail.conf <<F2
+[postfix-sasl]
+enabled = true
+[dovecot]
+enabled = true
+F2
+systemctl restart fail2ban >/dev/null 2>&1 && g "fail2ban جلوی حدس رمز صندوق‌ها را می‌گیرد"
+# ---- برنامه: ایمیل‌های خودکار از no-reply@، پاسخ‌ها به support@ ----
+sudo -u www-data php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; $d=$argv[1]; $c = mail_cfg(); $c = array_merge($c, ["on"=>1,"host"=>"127.0.0.1","port"=>25,"sec"=>"none","user"=>"","pass"=>"","from"=>"no-reply@$d","reply"=>"support@$d","support"=>"support@$d","info"=>"info@$d","name"=>$c["name"] ?: "تضمین تراز"]); setting_set("mail_cfg", json_encode($c, JSON_UNESCAPED_UNICODE)); echo "ok";' "$MD" >/dev/null && g "پنل ← ایمیل تنظیم شد: no-reply@$MD (خودکار)، support@$MD (پشتیبانی و تیکت)، info@$MD"
+show_dns; show_client
 ML
 chmod 755 /usr/local/bin/tazmin-mail
 cat > /usr/local/bin/tazmin-deploy-key <<'DK'
