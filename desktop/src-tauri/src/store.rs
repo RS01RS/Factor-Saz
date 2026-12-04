@@ -27,6 +27,37 @@ pub fn open(path: &Path, key: [u8; 32]) -> Result<(), String> {
 }
 pub fn is_open() -> bool { db().is_some() }
 
+/// کلید تازه: همهٔ اسناد در یک تراکنش با کلید تازه دوباره رمز می‌شوند. خروجی: تعداد اسناد
+pub fn rekey(newk: [u8; 32]) -> Result<usize, String> {
+    let mut g = db();
+    let (c, k) = g.as_mut().ok_or("db closed")?;
+    let old: [u8; 32] = *k;
+    let tx = c.transaction().map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String, Vec<u8>)> = {
+        let mut st = tx.prepare("SELECT col, rid, data FROM docs WHERE data IS NOT NULL").map_err(|e| e.to_string())?;
+        let it = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?))).map_err(|e| e.to_string())?;
+        it.filter_map(|x| x.ok()).collect()
+    };
+    let mut n = 0usize;
+    for (col, rid, b) in rows {
+        let plain = crate::seal::open(&old, &b).ok_or_else(|| format!("سند {col}/{rid} با کلید فعلی باز نشد"))?;
+        tx.execute("UPDATE docs SET data=?1 WHERE col=?2 AND rid=?3", params![crate::seal::seal(&newk, &plain), col, rid]).map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    *k = newk;
+    Ok(n)
+}
+/// آیا این کلید اسناد دیتابیس را باز می‌کند؟ (دیتابیس خالی = بله)
+pub fn key_ok(key: &[u8; 32]) -> bool {
+    with!(g, c, k, {
+        match c.query_row("SELECT data FROM docs WHERE data IS NOT NULL LIMIT 1", [], |r| r.get::<_, Vec<u8>>(0)).optional() {
+            Ok(Some(b)) => crate::seal::open(key, &b).is_some(),
+            _ => true,
+        }
+    })
+}
+
 macro_rules! with { ($g:ident, $c:ident, $k:ident, $e:expr) => {{ let $g = db(); match $g.as_ref() { Some(($c, $k)) => { let _ = &$k; $e } None => Default::default() } }} }
 
 pub fn get(col: &str, rid: &str) -> Option<Doc> {

@@ -49,6 +49,8 @@
     "allow-lan-backup-now",
     "allow-lan-key-get",
     "allow-lan-key-set",
+    "allow-lan-key-new",
+    "allow-win-update",
     "allow-lan-dir-path",
     "allow-lan-cache",
     "allow-lan-req",

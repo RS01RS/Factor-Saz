@@ -165,6 +165,41 @@ fn lan_key_set(key: String) -> Result<(), String> {
     std::fs::create_dir_all(app_data()).map_err(|e| e.to_string())?; std::fs::write(lan_key(), h).map_err(|e| e.to_string())?; lan_init()
 }
 #[tauri::command]
+async fn lan_key_new() -> Result<String, String> { tauri::async_runtime::spawn_blocking(|| { lan_init()?; lan::rotate_key() }).await.map_err(|e| e.to_string())? }
+/// به‌روزرسانی: خود برنامه فایل نصب را می‌گیرد (نه مرورگر)، اثر SHA-256 را با سرور می‌سنجد و اجرا می‌کند.
+/// فایلی که برنامه دانلود می‌کند «نشان اینترنت» ندارد، پس هشدار SmartScreen برای به‌روزرسانی‌ها نمی‌آید.
+#[tauri::command]
+async fn win_update(app: tauri::AppHandle, url: String, sha: String) -> Result<(), String> {
+    let sha = sha.trim().to_lowercase();
+    if !url.starts_with("https://") || url.len() > 500 || url.chars().any(|c| c == '\'' || c == '"' || c == '`' || c == '$' || (c as u32) < 33) { return Err("bad url".into()); }
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("bad sha".into()); }
+    // فقط از سرورهای خود تضمین تراز (نه هر آدرسی)
+    let host = url.trim_start_matches("https://").split(['/', '?', ':']).next().unwrap_or("").to_lowercase();
+    let ok = ["tazmintaraz.ir", "tazminhesabdari.ir", "taraztazmin.ir"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")));
+    if !ok { return Err("فقط از سرور تضمین تراز".into()); }
+    let f = tauri::async_runtime::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+        let dir = std::env::temp_dir().join("TazminTarazUpdate");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let f = dir.join("Tazmin-Taraz-Setup.exe");
+        let _ = std::fs::remove_file(&f);
+        let out = f.to_string_lossy().replace('\'', "''");
+        let ps = format!("$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile '{out}'");
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
+        #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+        let st = cmd.status().map_err(|e| e.to_string())?;
+        if !st.success() { return Err("دانلود نشد".into()); }
+        let b = std::fs::read(&f).map_err(|e| e.to_string())?;
+        let got: String = lan::sha256(&b).iter().map(|x| format!("{:02x}", x)).collect();
+        if b.len() < 2 || &b[..2] != b"MZ" || got != sha { let _ = std::fs::remove_file(&f); return Err("فایل دانلودشده سالم نیست".into()); }
+        Ok(f)
+    }).await.map_err(|e| e.to_string())??;
+    std::process::Command::new(&f).spawn().map_err(|e| e.to_string())?;
+    let h = app.clone();
+    std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(1500)); h.exit(0); });
+    Ok(())
+}
+#[tauri::command]
 fn lan_dir_path() -> String { lan_dir().to_string_lossy().into_owned() }
 #[tauri::command]
 fn lan_cache(name: String, data: String) -> Result<(), String> {
@@ -231,7 +266,7 @@ fn main() {
     let _ = lan::ui_start(bundle_dir(), app_data().join("ui"));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![hw_tcp, hw_serial_list, hw_serial, fs_save, fs_reveal, open_url,
-            lan_start, lan_stop, lan_status, lan_users, lan_users_get, lan_sessions, lan_kick, lan_audit, lan_settings_get, lan_settings_set, lan_backup_now, lan_key_get, lan_key_set, lan_dir_path, lan_cache, lan_req, lan_client_set, lan_client_get,
+            lan_start, lan_stop, lan_status, lan_users, lan_users_get, lan_sessions, lan_kick, lan_audit, lan_settings_get, lan_settings_set, lan_backup_now, lan_key_get, lan_key_set, lan_key_new, win_update, lan_dir_path, lan_cache, lan_req, lan_client_set, lan_client_get,
             ui_info, ui_status, ui_put, ui_commit, ui_reset, mig_put, mig_get, mig_done])
         .run(tauri::generate_context!())
         .expect("error while running Tazmin Taraz");

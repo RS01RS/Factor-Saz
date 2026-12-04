@@ -132,9 +132,32 @@ pub fn init(dir: PathBuf, keyf: PathBuf) -> Result<(), String> {
             let k = rand_bytes32(); std::fs::write(&keyf, hex(&k)).map_err(|e| e.to_string())?; k
         }
     };
-    store::open(&dir.join("tazmin-lan.db"), key)?;
+    // اگر وسط «ساخت کلید تازه» برنامه بسته شده بود: کلیدی را بردار که اسناد را باز می‌کند
+    let dbp = dir.join("tazmin-lan.db");
+    let mut key = key;
+    let tmp = keyf.with_extension("new");
+    if let Some(nk) = std::fs::read_to_string(&tmp).ok().and_then(|t| parse_key(t.trim())) {
+        store::open(&dbp, key)?;
+        if !store::key_ok(&key) && store::key_ok(&nk) { key = nk; let _ = std::fs::rename(&tmp, &keyf); } else { let _ = std::fs::remove_file(&tmp); }
+    }
+    store::open(&dbp, key)?;
     migrate_old(&dir);
     Ok(())
+}
+fn parse_key(h: &str) -> Option<[u8; 32]> {
+    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let mut k = [0u8; 32]; for i in 0..32 { k[i] = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()?; } Some(k)
+}
+/// کلید تازهٔ دیتابیس: اول پشتیبان با کلید فعلی، بعد همهٔ اسناد با کلید تازه
+pub fn rotate_key() -> Result<String, String> {
+    let _ = backup_now();
+    let newk = rand_bytes32(); let h = hex(&newk);
+    let kf = st().keyf.clone(); let tmp = kf.with_extension("new");
+    std::fs::write(&tmp, &h).map_err(|e| e.to_string())?;
+    let n = match store::rekey(newk) { Ok(n) => n, Err(e) => { let _ = std::fs::remove_file(&tmp); return Err(e); } };
+    std::fs::rename(&tmp, &kf).map_err(|e| e.to_string())?;
+    store::audit(0, "key_rotate", "", "", &format!("کلید تازه ({n} سند)"));
+    Ok(h)
 }
 /// کلید بازیابی (برای انتقال سرور به کامپیوتر دیگر)
 pub fn recovery_key() -> String { std::fs::read_to_string(&st().keyf).unwrap_or_default().trim().to_string() }

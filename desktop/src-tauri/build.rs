@@ -21,6 +21,8 @@ fn main() {
         "lan_backup_now",
         "lan_key_get",
         "lan_key_set",
+        "lan_key_new",
+        "win_update",
         "lan_dir_path",
         "lan_cache",
         "lan_req",
