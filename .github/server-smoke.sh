@@ -46,8 +46,15 @@ chk admin      "http://127.0.0.1:$Q/"                   200 'ورود مدیر'
 # پنل بعد از ورود (نشست ساختگی؛ همان مسیری که با کوکی اجرا می‌شود)
 SK=$(php -r 'echo bin2hex(random_bytes(32));'); CS=$(php -r 'echo bin2hex(random_bytes(32));')
 php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO admin_sess (sh, created, last, ip, stage, csrf) VALUES (?,?,?,?,2,?)", [App::hmac("adm|".$argv[1]), time(), time(), "127.0.0.1", $argv[2]]);' "$SK" "$CS"
-for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit; do
+for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit plans; do
   chk "admin:$pg" "http://127.0.0.1:$Q/?p=$pg" 200 '</html>' -H "Cookie: __Host-tzadm=$SK"
 done
+# پلن‌ها و امکانات: پلن «پرو» همگام‌سازی بگیرد و نامش عوض شود؛ برنامه باید همین را ببیند
+php -r 'require "'"$A"'/bootstrap.php"; setting_set("enforce_plans","1"); App::q("UPDATE users SET plan=?, plan_until=? WHERE phone=?", ["pro", time()+86400, "09123334444"]);'
+curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=plans" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" --data-urlencode "a=save" --data-urlencode "names[pro]=پروی تست" \
+  --data-urlencode "f[pro][multi_device]=1" --data-urlencode "f[pro][orders]=1" --data-urlencode "feats[orders]=سفارش تست" --data-urlencode "notes[pro]=پشتیبانی تلفنی"
+chk plans-me   "http://127.0.0.1:$P/v1/me"              200 'پروی تست' "${H[@]}" -H "Authorization: Bearer $TOK"
+grep -q 'multi_device' /tmp/body && grep -q 'سفارش تست' /tmp/body && grep -q 'پشتیبانی تلفنی' /tmp/body || { echo "::error::plan editor not applied"; head -c 600 /tmp/body; exit 1; }
+chk admin:plans2 "http://127.0.0.1:$Q/?p=plans" 200 'پروی تست' -H "Cookie: __Host-tzadm=$SK"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
