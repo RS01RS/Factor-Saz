@@ -46,7 +46,7 @@ chk admin      "http://127.0.0.1:$Q/"                   200 'ورود مدیر'
 # پنل بعد از ورود (نشست ساختگی؛ همان مسیری که با کوکی اجرا می‌شود)
 SK=$(php -r 'echo bin2hex(random_bytes(32));'); CS=$(php -r 'echo bin2hex(random_bytes(32));')
 php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO admin_sess (sh, created, last, ip, stage, csrf) VALUES (?,?,?,?,2,?)", [App::hmac("adm|".$argv[1]), time(), time(), "127.0.0.1", $argv[2]]);' "$SK" "$CS"
-for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit plans mail; do
+for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit plans mail mailcamp; do
   chk "admin:$pg" "http://127.0.0.1:$Q/?p=$pg" 200 '</html>' -H "Cookie: __Host-tzadm=$SK"
 done
 # پلن‌ها و امکانات: پلن «پرو» همگام‌سازی بگیرد و نامش عوض شود؛ برنامه باید همین را ببیند
@@ -66,5 +66,12 @@ chk kyc        "http://127.0.0.1:$P/v1/profile/kyc" 200 'pending' "${H[@]}" -H "
 chk cards      "http://127.0.0.1:$P/v1/profile/cards" 200 '6037' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"card":"6037991234567893","owner":"علی"}'
 chk logins     "http://127.0.0.1:$P/v1/profile/logins" 200 'list' "${H[@]}" -H "Authorization: Bearer $TOK"
 c=$(curl -s -o /dev/null -w '%{http_code}' "${HS[@]}" -H "Cookie: __Host-tzs=$TOK" "http://127.0.0.1:$P/get/android"); [ "$c" != 302 ] || { echo "::error::/get/android after signup still locked"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; setting_set("mail_cfg", json_encode(["on"=>1,"host"=>"127.0.0.1","port"=>1,"sec"=>"none","from"=>"no-reply@example.com","info"=>"info@example.com"]));'
+chk otp-email  "http://127.0.0.1:$P/v1/otp/send-email" 200 'sent' "${H[@]}" -X POST -H 'Content-Type: application/json' -d '{"phone":"09123334444"}'
+curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=mailcamp" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" --data-urlencode "a=send" --data-urlencode "sure=1" --data-urlencode "subj=تخفیف" --data-urlencode "text=سلام {first}" --data-urlencode "code=OFF30"
+n=$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM mail_q WHERE camp_id>0")["c"];'); [ "$n" -ge 1 ] || { echo "::error::mail campaign did not queue ($n)"; exit 1; }
+chk admin:mailcamp2 "http://127.0.0.1:$Q/?p=mailcamp" 200 'تخفیف' -H "Cookie: __Host-tzadm=$SK"
+UID1=$(php -r 'require "'"$A"'/bootstrap.php"; $u=App::one("SELECT id FROM users WHERE phone=?",["09123334444"]); echo $u["id"]."-".substr(App::hmac("unsub|".$u["id"]),0,20);')
+chk unsub "http://127.0.0.1:$P/unsub/$UID1" 200 'لغو دریافت' "${HS[@]}"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
