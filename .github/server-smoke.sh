@@ -70,6 +70,11 @@ php -r 'require "'"$A"'/bootstrap.php"; setting_set("mail_cfg", json_encode(["on
 chk otp-email  "http://127.0.0.1:$P/v1/otp/send-email" 200 'sent' "${H[@]}" -X POST -H 'Content-Type: application/json' -d '{"phone":"09123334444"}'
 curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=mailcamp" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" --data-urlencode "a=send" --data-urlencode "sure=1" --data-urlencode "subj=تخفیف" --data-urlencode "text=سلام {first}" --data-urlencode "code=OFF30"
 n=$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM mail_q WHERE camp_id>0")["c"];'); [ "$n" -ge 1 ] || { echo "::error::mail campaign did not queue ($n)"; exit 1; }
+VL=$(php -r 'require "'"$A"'/bootstrap.php"; $u=App::one("SELECT * FROM users WHERE phone=?",["09123334444"]); echo parse_url(email_verify_link($u,$u["email"]), PHP_URL_PATH);')
+chk verify-email "http://127.0.0.1:$P$VL" 200 'تأیید می‌کنم' "${HS[@]}"
+chk verify-email2 "http://127.0.0.1:$P$VL" 200 'تأیید شد' "${HS[@]}" -X POST
+chk me-email2  "http://127.0.0.1:$P/v1/me" 200 'ali2@example.com' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"first_name":"علی","last_name":"تست","biz_type":"فروشگاه","email":"ali2@example.com"}'
+n=$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM mail_q WHERE kind=\"verify\"")["c"];'); [ "$n" -ge 1 ] || { echo "::error::email verification not sent automatically"; exit 1; }
 chk admin:mailcamp2 "http://127.0.0.1:$Q/?p=mailcamp" 200 'تخفیف' -H "Cookie: __Host-tzadm=$SK"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
