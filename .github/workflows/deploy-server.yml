@@ -11,12 +11,18 @@ jobs:
   # تست خودکار کد سرور (خطای نحوی، نصب روی SQLite، ورود با کد، پنل) — اگر رد شد، کد به سرور فرستاده نمی‌شود
   test:
     runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: ci, MARIADB_DATABASE: ci }
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo_sqlite, sqlite3, mbstring, curl, zip, gd, openssl
+          extensions: pdo_sqlite, sqlite3, pdo_mysql, mbstring, curl, zip, gd, openssl
           coverage: none
       - name: Server smoke test
         env:
@@ -27,6 +33,9 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in server.enc -out "$RUNNER_TEMP/s.zip" -pass env:SRC_PASS
           unzip -q "$RUNNER_TEMP/s.zip" -d "$S" && rm -f "$RUNNER_TEMP/s.zip"
           bash .github/server-smoke.sh "$S"
+          # همان تست روی MariaDB (مثل سرور واقعی)
+          rm -rf "$S/app/storage" "$S/app/config.php"
+          DB_DSN='mysql:host=127.0.0.1;port=3306;dbname=ci;charset=utf8mb4' DB_USER=root DB_PASS=ci bash .github/server-smoke.sh "$S"
           bash -n setup.sh
   push:
     needs: test

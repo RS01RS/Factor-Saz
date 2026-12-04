@@ -8,7 +8,7 @@ while IFS= read -r -d '' f; do php -l "$f" >/dev/null 2>/tmp/lint.err || { cat /
 mkdir -p "$A/storage"
 cat > "$A/config.php" <<PHP
 <?php
-return ['db'=>['dsn'=>'sqlite:$A/storage/ci.db','user'=>'','pass'=>''],
+return ['db'=>['dsn'=>'${DB_DSN:-sqlite:$A/storage/ci.db}','user'=>'${DB_USER:-}','pass'=>'${DB_PASS:-}'],
 'secret'=>'$(openssl rand -hex 32)','master_key'=>'$(openssl rand -hex 32)',
 'sms'=>['provider'=>'log','api_key'=>'x','template'=>'t'],
 'limits'=>['phone_gap_sec'=>1,'phone_per_hour'=>99,'phone_per_day'=>99,'ip_per_hour'=>999,'ip_per_day'=>999,'global_per_day'=>9999,'verify_attempts'=>5,'ip_verify_hour'=>999],
@@ -43,5 +43,11 @@ chk otp-verify "http://127.0.0.1:$P/v1/otp/verify"      200 'token' "${H[@]}" -X
 TOK=$(php -r '$j=json_decode(file_get_contents("/tmp/body"),true);echo $j["token"]??"";')
 chk me         "http://127.0.0.1:$P/v1/me"              200 '09123334444' "${H[@]}" -H "Authorization: Bearer $TOK"
 chk admin      "http://127.0.0.1:$Q/"                   200 'ورود مدیر'
+# پنل بعد از ورود (نشست ساختگی؛ همان مسیری که با کوکی اجرا می‌شود)
+SK=$(php -r 'echo bin2hex(random_bytes(32));'); CS=$(php -r 'echo bin2hex(random_bytes(32));')
+php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO admin_sess (sh, created, last, ip, stage, csrf) VALUES (?,?,?,?,2,?)", [App::hmac("adm|".$argv[1]), time(), time(), "127.0.0.1", $argv[2]]);' "$SK" "$CS"
+for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit; do
+  chk "admin:$pg" "http://127.0.0.1:$Q/?p=$pg" 200 '</html>' -H "Cookie: __Host-tzadm=$SK"
+done
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
