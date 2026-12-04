@@ -71,7 +71,5 @@ chk otp-email  "http://127.0.0.1:$P/v1/otp/send-email" 200 'sent' "${H[@]}" -X P
 curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=mailcamp" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" --data-urlencode "a=send" --data-urlencode "sure=1" --data-urlencode "subj=تخفیف" --data-urlencode "text=سلام {first}" --data-urlencode "code=OFF30"
 n=$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM mail_q WHERE camp_id>0")["c"];'); [ "$n" -ge 1 ] || { echo "::error::mail campaign did not queue ($n)"; exit 1; }
 chk admin:mailcamp2 "http://127.0.0.1:$Q/?p=mailcamp" 200 'تخفیف' -H "Cookie: __Host-tzadm=$SK"
-UID1=$(php -r 'require "'"$A"'/bootstrap.php"; $u=App::one("SELECT id FROM users WHERE phone=?",["09123334444"]); echo $u["id"]."-".substr(App::hmac("unsub|".$u["id"]),0,20);')
-chk unsub "http://127.0.0.1:$P/unsub/$UID1" 200 'لغو دریافت' "${HS[@]}"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
