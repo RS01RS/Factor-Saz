@@ -27,6 +27,8 @@ pub fn open(path: &Path, key: [u8; 32]) -> Result<(), String> {
 }
 pub fn is_open() -> bool { db().is_some() }
 
+macro_rules! with { ($g:ident, $c:ident, $k:ident, $e:expr) => {{ let $g = db(); match $g.as_ref() { Some(($c, $k)) => { let _ = &$k; $e } None => Default::default() } }} }
+
 /// کلید تازه: همهٔ اسناد در یک تراکنش با کلید تازه دوباره رمز می‌شوند. خروجی: تعداد اسناد
 pub fn rekey(newk: [u8; 32]) -> Result<usize, String> {
     let mut g = db();
@@ -58,7 +60,6 @@ pub fn key_ok(key: &[u8; 32]) -> bool {
     })
 }
 
-macro_rules! with { ($g:ident, $c:ident, $k:ident, $e:expr) => {{ let $g = db(); match $g.as_ref() { Some(($c, $k)) => { let _ = &$k; $e } None => Default::default() } }} }
 
 pub fn get(col: &str, rid: &str) -> Option<Doc> {
     with!(g, c, k, {
@@ -135,6 +136,8 @@ pub fn set_users(u: &[User]) -> Result<(), String> {
 pub fn sess_add(tok: &str, uid: u32, ip: &str, agent: &str) { with!(g, c, k, { let _ = c.execute("INSERT OR REPLACE INTO sess (tok, uid, ip, agent, created, seen) VALUES (?1,?2,?3,?4,?5,?5)", params![tok, uid as i64, ip, agent, now() as i64]); }) }
 pub fn sess_get(tok: &str) -> Option<u32> { with!(g, c, k, c.query_row("SELECT uid FROM sess WHERE tok=?1", params![tok], |r| r.get::<_, i64>(0)).optional().ok().flatten().map(|v| v as u32)) }
 pub fn sess_seen(tok: &str, ip: &str) { with!(g, c, k, { let _ = c.execute("UPDATE sess SET seen=?1, ip=CASE WHEN ?2='' OR ?2='ipc' THEN ip ELSE ?2 END WHERE tok=?3", params![now() as i64, ip, tok]); }) }
+/// ورود دوباره از همان دستگاه: نشست‌های قبلی همان کاربر روی همان دستگاه پاک شود (در «آنلاین‌ها» تکراری نیاید)
+pub fn sess_del_same(uid: u32, ip: &str, agent: &str) { with!(g, c, k, { let _ = c.execute("DELETE FROM sess WHERE uid=?1 AND ip=?2 AND agent=?3", params![uid as i64, ip, agent]); }) }
 pub fn sess_del(tok: &str) { with!(g, c, k, { let _ = c.execute("DELETE FROM sess WHERE tok=?1", params![tok]); }) }
 pub fn sess_del_uid(uid: u32) { with!(g, c, k, { let _ = c.execute("DELETE FROM sess WHERE uid=?1", params![uid as i64]); }) }
 pub fn sess_list() -> Vec<Sess> {

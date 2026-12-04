@@ -482,6 +482,7 @@ fn login(r: &Req) -> Res {
     st().fails.remove(&r.ip);
     let u = u.unwrap();
     let t = rand_hex(40);
+    store::sess_del_same(u.uid, &r.ip, &r.agent);
     store::sess_add(&t, u.uid, &r.ip, &r.agent);
     store::audit(u.uid, "login", "", "", &format!("{} {}", r.ip, clean_txt(&r.agent, 80)));
     txt(200, format!("ok\t{t}\t{}\t{}\t{}\t{}\t{}", u.uid, u.name, u.admin as u8, u.perms, u.own_only as u8))
