@@ -1,0 +1,21 @@
+<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>مدیریت تضمین تراز</title>
+<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#0b2545,#1c4a85);font-family:Tahoma,sans-serif;color:#14213d}
+.c{background:#fff;border-radius:18px;padding:26px 24px;width:min(440px,92vw);box-shadow:0 20px 60px rgba(0,0,0,.3);text-align:center}h2{margin:8px 0 4px}p{color:#5b6b82;font-size:14px;line-height:1.9}
+input{width:100%;box-sizing:border-box;font:inherit;padding:11px 12px;border:1px solid #c9d1de;border-radius:12px;direction:ltr;margin:6px 0}button{font:inherit;padding:11px 20px;border:0;border-radius:12px;background:#0b2545;color:#fff;cursor:pointer;margin-top:8px;width:100%}
+a{color:#1d4f91;font-size:13px;cursor:pointer}#m{color:#c0392b;font-size:13px;min-height:1.2em}</style></head>
+<body><div class="c"><div style="font-size:42px">🛡</div><h2>مدیریت تضمین تراز</h2>
+<div id="go"><p>در حال باز کردن پنل…</p><a id="chg">تغییر آدرس پنل</a></div>
+<div id="set" hidden><p>آدرس کامل پنل مدیریت سرور را بنویس (همان که در مرورگر باز می‌کنی). این آدرس فقط روی همین کامپیوتر ذخیره می‌شود.</p>
+<input id="u" placeholder="https://…/مسیر-پنل/"><p id="m"></p><button id="ok">ذخیره و باز کردن</button></div></div>
+<script>
+const ls={g:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},s:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+// کلید تصادفی این کامپیوتر (یک بار ساخته می‌شود) — پنل با آن «دستگاه تأییدشده» را می‌شناسد
+let dev=ls.g('dev');if(!/^[0-9a-f]{64}$/.test(dev)){const r=crypto.getRandomValues(new Uint8Array(32));dev=[...r].map(x=>x.toString(16).padStart(2,'0')).join('');ls.s('dev',dev)}
+const $=i=>document.getElementById(i);let t=null;
+function open(){const u=ls.g('url');if(!u)return setup();t=setTimeout(()=>{location.replace(u+(u.includes('?')?'&':'?')+'appdev='+dev+'&appname='+encodeURIComponent('ویندوز'))},1200)}
+function setup(){clearTimeout(t);$('go').hidden=true;$('set').hidden=false;$('u').value=ls.g('url')||'https://';$('u').focus()}
+$('chg').onclick=setup;
+$('ok').onclick=()=>{const u=$('u').value.trim();let ok=false;try{const x=new URL(u);ok=x.protocol==='https:'&&!!x.hostname}catch(e){}if(!ok)return $('m').textContent='آدرس باید کامل باشد و با https:// شروع شود.';ls.s('url',u);$('set').hidden=true;$('go').hidden=false;open()};
+$('u').onkeydown=e=>{if(e.key==='Enter')$('ok').click()};
+open();
+</script></body></html>

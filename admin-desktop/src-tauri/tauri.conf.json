@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tazmin Admin",
+  "version": "1.0.0",
+  "identifier": "ir.tazmintaraz.admin",
+  "build": { "frontendDist": "../dist" },
+  "app": {
+    "windows": [ { "label": "main", "title": "مدیریت تضمین تراز", "width": 1360, "height": 860, "minWidth": 380, "minHeight": 560, "center": true, "url": "index.html", "maximized": true, "backgroundColor": "#0B2545" } ],
+    "security": { "csp": null },
+    "withGlobalTauri": false
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Tazmin Taraz",
+    "shortDescription": "مدیریت تضمین تراز",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

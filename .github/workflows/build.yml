@@ -90,6 +90,8 @@ jobs:
         run: |
           cp "$SRC/app/build/outputs/apk/release/app-release.apk" Factor-Saz.apk
           cp "$SRC/app/build/outputs/bundle/release/app-release.aab" Factor-Saz-play.aab
+          # برنامهٔ مدیریت (فقط برای مدیر؛ عمومی منتشر نمی‌شود)
+          cp "$SRC/admin/build/outputs/apk/release/admin-release.apk" Tazmin-Admin.apk 2>/dev/null || echo "::warning::admin apk not built"
           # نسخهٔ وب: همان صفحه‌ها و فایل‌های برنامه (سرور خودش از شاخهٔ dl برمی‌دارد)
           (cd "$SRC/app/src/main/assets" && zip -qr -X "$RUNNER_TEMP/web.zip" . -x "tessdata/*")
           rm -rf "$SRC"
@@ -147,3 +149,10 @@ jobs:
           name: Factor-Saz-play-aab
           path: Factor-Saz-play.aab
           retention-days: 90
+      - name: Upload admin app (owner only, not public)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tazmin-Admin-android
+          path: Tazmin-Admin.apk
+          retention-days: 90
+          if-no-files-found: warn
