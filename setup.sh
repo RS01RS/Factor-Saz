@@ -363,6 +363,7 @@ echo "== آزمایش آدرس‌ها =="
 for u in "https://$D/v1/ping" "https://$D/v1/app/latest" "https://$D/app/" "https://$D/$P/"; do printf '%s  ' "$(curl -s -o /dev/null -m 12 -w '%{http_code}' "$u")"; echo "$u" | sed "s#$P#<پنل>#"; done
 echo "== گواهی SSL =="; echo | openssl s_client -servername "$D" -connect "$D:443" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null || echo "خوانده نشد"
 echo "== دسترسی به گیت‌هاب (برای به‌روزرسانی) =="; for u in https://api.github.com https://raw.githubusercontent.com https://cdn.jsdelivr.net; do echo "$(curl -s -o /dev/null -m 12 -w '%{http_code}' $u)  $u"; done
+echo "== ایمیل =="; if [ -f /etc/tazmin-mail.conf ]; then echo "postfix: $(systemctl is-active postfix) · opendkim: $(systemctl is-active opendkim) · صف: $(mailq 2>/dev/null | tail -1)"; else echo "راه‌اندازی نشده (sudo tazmin-mail)"; fi
 echo "== آخرین خطاهای وب‌سرور و PHP =="; sudo tail -n 8 /var/log/nginx/error.log 2>/dev/null; sudo sh -c 'tail -n 8 /var/log/php*-fpm.log' 2>/dev/null
 CHK
 cat > /usr/local/bin/tazmin-backup <<'BK'
@@ -419,6 +420,98 @@ cat > /usr/local/bin/tazmin-logs <<'LG'
 sudo sh -c 'tail -f /var/log/nginx/error.log /var/log/php*-fpm.log'
 LG
 chmod 755 /usr/local/bin/tazmin-admin-pass /usr/local/bin/tazmin-info /usr/local/bin/tazmin-check /usr/local/bin/tazmin-logs /usr/local/bin/tazmin-backup /usr/local/bin/tazmin-restore
+cat > /usr/local/bin/tazmin-mail <<'ML'
+#!/usr/bin/env bash
+# سرور ایمیل فقط-ارسال روی همین سرور (Postfix + امضای DKIM) برای ایمیل به مشتری‌ها
+#   sudo tazmin-mail            راه‌اندازی (یک بار)
+#   sudo tazmin-mail check      بررسی رکوردهای DNS
+#   sudo tazmin-mail test a@b   ارسال ایمیل آزمایشی
+#   sudo tazmin-mail dns        نمایش دوبارهٔ رکوردهای DNS
+set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن: sudo tazmin-mail"; exit 1; }
+APP=/var/www/tazmin; CF=/etc/tazmin-mail.conf; SEL=tazmin
+g(){ echo -e "\e[32m✓\e[0m $*"; }; w(){ echo -e "\e[33m⚠\e[0m $*"; }; b(){ echo -e "\e[31m✗\e[0m $*"; }
+IP=$(curl -4 -fsS --max-time 8 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
+[ -f "$CF" ] && . "$CF"
+show_dns(){ . "$CF"; local K; K=$(tr -d '\n' < /etc/opendkim/keys/$MD/$SEL.txt | sed -E 's/.*\(\s*//; s/\s*\).*//; s/"\s*"//g; s/"//g; s/\s+/ /g')
+  echo; echo "════════ این ۳ رکورد را در DNS دامنهٔ $MD اضافه کن (پنل دامنه یا Cloudflare/آروان) ════════"
+  echo "۱) SPF   نوع TXT   نام: @"
+  echo "        v=spf1 ip4:$IP ~all"
+  echo "        (اگر از قبل رکوردی که با v=spf1 شروع می‌شود داری، رکورد دوم نساز؛ فقط  ip4:$IP  را قبل از ~all یا -all اضافه کن)"
+  echo "۲) DKIM  نوع TXT   نام: $SEL._domainkey"
+  echo "        $K"
+  echo "۳) DMARC نوع TXT   نام: _dmarc"
+  echo "        v=DMARC1; p=none; adkim=r; aspf=r"
+  echo; echo "۴) نشانی معکوس (PTR): در پنل شرکت سرور (VPS)، Reverse DNS آی‌پی $IP را بگذار:  $MD"
+  echo "   (بدون این، Gmail بیشتر ایمیل‌ها را اسپم می‌کند)"
+  echo "بعد از اضافه کردن (ممکن است تا چند ساعت طول بکشد):  sudo tazmin-mail check"; }
+case "${1:-setup}" in
+dns) [ -f "$CF" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }; show_dns; exit 0;;
+check) [ -f "$CF" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }
+  command -v dig >/dev/null || apt-get install -y -qq dnsutils >/dev/null 2>&1
+  s=$(dig +short TXT "$MD" @1.1.1.1 | tr -d '"' | grep -i 'v=spf1' || true)
+  if echo "$s" | grep -q "$IP"; then g "SPF درست است"; elif [ -n "$s" ]; then w "SPF هست ولی آی‌پی $IP در آن نیست: $s"; else b "SPF پیدا نشد"; fi
+  d=$(dig +short TXT "$SEL._domainkey.$MD" @1.1.1.1 | tr -d '" ' || true)
+  k=$(tr -d '\n' < /etc/opendkim/keys/$MD/$SEL.txt | sed -E 's/.*\(\s*//; s/\s*\).*//; s/"\s*"//g; s/"//g' | grep -o 'p=[^ ;]*')
+  if [ -n "$d" ] && echo "$d" | grep -qF "${k:0:60}"; then g "DKIM درست است"; elif [ -n "$d" ]; then w "DKIM هست ولی با کلید این سرور یکی نیست"; else b "DKIM پیدا نشد"; fi
+  m=$(dig +short TXT "_dmarc.$MD" @1.1.1.1 | tr -d '"' || true); [ -n "$m" ] && g "DMARC: $m" || w "DMARC پیدا نشد (اختیاری ولی توصیه‌شده)"
+  p=$(dig +short -x "$IP" @1.1.1.1 | sed 's/\.$//'); [ "$p" = "$MD" ] && g "PTR درست است" || w "PTR (Reverse DNS) آی‌پی: ${p:-ندارد} — باید $MD باشد"
+  exit 0;;
+test) [ -f "$CF" ] || { b "اول بزن: sudo tazmin-mail"; exit 1; }; TO="${2:-}"; [[ "$TO" =~ ^[^@\ ]+@[^@\ ]+\.[a-z]{2,}$ ]] || { echo "مثال: sudo tazmin-mail test you@gmail.com"; exit 1; }
+  printf 'Subject: =?UTF-8?B?%s?=\nFrom: no-reply@%s\nTo: %s\nContent-Type: text/plain; charset=UTF-8\n\n%s\n' "$(printf 'آزمایش ایمیل تضمین تراز' | base64 -w0)" "$MD" "$TO" "اگر این ایمیل را می‌بینی، سرور ایمیل کار می‌کند ✅" | sendmail -f "no-reply@$MD" "$TO"
+  sleep 4; tail -n 4 /var/log/mail.log 2>/dev/null | grep -E "to=<$TO>" | tail -1 | grep -o 'status=[a-z]*.*' | head -c 300; echo
+  echo "ایمیل را (پوشهٔ اسپم را هم) نگاه کن. اگر status=sent نبود، خروجی بالا را برای پشتیبانی بفرست."; exit 0;;
+esac
+# ---------- راه‌اندازی ----------
+DEF=${MD:-$(sed 's/^api\.//' "$APP/tazmin_app/.domain" 2>/dev/null)}; DEF=${DEF:-tazmintaraz.ir}
+read -rp "دامنهٔ ایمیل فرستنده [$DEF]: " MD; MD=${MD:-$DEF}; MD=$(echo "$MD" | tr 'A-Z' 'a-z' | sed 's#^https\?://##; s#/.*##; s/^www\.//')
+[[ "$MD" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || { b "دامنه درست نیست"; exit 1; }
+echo "… بررسی باز بودن پورت ۲۵ (ارسال ایمیل به بیرون)"
+OPEN=0; for h in gmail-smtp-in.l.google.com mx.yandex.ru mta5.am0.yahoodns.net; do timeout 8 bash -c "exec 3<>/dev/tcp/$h/25 && head -c 3 <&3" 2>/dev/null | grep -q 220 && { OPEN=1; break; }; done
+if [ $OPEN = 0 ]; then b "پورت ۲۵ این سرور به بیرون بسته است (شرکت سرور جلوی ارسال ایمیل را گرفته)."
+  echo "  راه حل: از پشتیبانی شرکت سرور بخواه «پورت ۲۵ خروجی» را باز کند، بعد دوباره بزن: sudo tazmin-mail"
+  echo "  یا در پنل مدیریت ← ایمیل، مشخصات SMTP یک هاست cPanel (مثلاً همان هاست تضمین نت) را وارد کن."; exit 1; fi
+g "پورت ۲۵ باز است"
+export DEBIAN_FRONTEND=noninteractive
+echo "postfix postfix/mailname string $MD" | debconf-set-selections
+echo "postfix postfix/main_mailer_type string 'Internet Site'" | debconf-set-selections
+apt-get install -y -qq postfix opendkim opendkim-tools mailutils dnsutils >/dev/null 2>&1 || { b "نصب Postfix انجام نشد"; exit 1; }
+g "Postfix و OpenDKIM نصب شد"
+echo "$MD" > /etc/mailname
+postconf -e "myhostname = $MD" "mydomain = $MD" "myorigin = $MD" "inet_interfaces = loopback-only" "inet_protocols = ipv4" "mydestination = localhost" \
+  "smtp_tls_security_level = may" "smtp_tls_loglevel = 1" "smtpd_relay_restrictions = permit_mynetworks, reject" "mynetworks = 127.0.0.0/8" \
+  "milter_default_action = accept" "milter_protocol = 6" "smtpd_milters = inet:127.0.0.1:8891" "non_smtpd_milters = inet:127.0.0.1:8891" \
+  "message_size_limit = 10240000" "smtp_helo_name = $MD" "disable_vrfy_command = yes"
+mkdir -p /etc/opendkim/keys/$MD
+[ -f /etc/opendkim/keys/$MD/$SEL.private ] || opendkim-genkey -b 2048 -d "$MD" -D /etc/opendkim/keys/$MD -s $SEL
+chown -R opendkim:opendkim /etc/opendkim; chmod 700 /etc/opendkim/keys/$MD
+cat > /etc/opendkim.conf <<OD
+Syslog yes
+UMask 007
+Mode sv
+Canonicalization relaxed/simple
+OversignHeaders From
+KeyTable /etc/opendkim/KeyTable
+SigningTable refile:/etc/opendkim/SigningTable
+InternalHosts /etc/opendkim/TrustedHosts
+Socket inet:8891@127.0.0.1
+PidFile /run/opendkim/opendkim.pid
+UserID opendkim
+OD
+echo "$SEL._domainkey.$MD $MD:$SEL:/etc/opendkim/keys/$MD/$SEL.private" > /etc/opendkim/KeyTable
+echo "*@$MD $SEL._domainkey.$MD" > /etc/opendkim/SigningTable
+printf '127.0.0.1\nlocalhost\n' > /etc/opendkim/TrustedHosts
+# اوبونتو سوکت را از /etc/default/opendkim هم می‌خواند؛ همان را یکی کن
+if [ -f /etc/default/opendkim ]; then sed -i '/^SOCKET=/d' /etc/default/opendkim; echo 'SOCKET=inet:8891@127.0.0.1' >> /etc/default/opendkim; fi
+[ -x /lib/opendkim/opendkim.service.generate ] && /lib/opendkim/opendkim.service.generate >/dev/null 2>&1 && systemctl daemon-reload
+systemctl enable --now opendkim >/dev/null 2>&1; systemctl restart opendkim postfix
+systemctl is-active --quiet postfix && systemctl is-active --quiet opendkim && g "سرور ایمیل روشن است (فقط از داخل همین سرور ایمیل می‌فرستد؛ از بیرون بسته است)" || { b "Postfix یا OpenDKIM روشن نشد: journalctl -u postfix -u opendkim"; exit 1; }
+echo "MD=$MD" > "$CF"
+# تنظیم برنامه: ارسال از همین سرور
+sudo -u www-data php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; $c = mail_cfg(); $c = array_merge($c, ["on"=>1,"host"=>"127.0.0.1","port"=>25,"sec"=>"none","user"=>"","pass"=>"","from"=>"no-reply@".$argv[1],"name"=>$c["name"] ?: "تضمین تراز"]); setting_set("mail_cfg", json_encode($c, JSON_UNESCAPED_UNICODE)); echo "ok";' "$MD" >/dev/null && g "پنل ← ایمیل روی این سرور تنظیم شد (فرستنده: no-reply@$MD)"
+show_dns
+ML
+chmod 755 /usr/local/bin/tazmin-mail
 cat > /usr/local/bin/tazmin-deploy-key <<'DK'
 #!/usr/bin/env bash
 # کلید «مسیر دوم به‌روزرسانی»: GitHub Actions فایل‌ها را مستقیم به همین سرور می‌فرستد (وقتی سرور به گیت‌هاب نمی‌رسد)
