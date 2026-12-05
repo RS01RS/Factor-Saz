@@ -75,6 +75,14 @@ chk verify-email "http://127.0.0.1:$P$VL" 200 'تأیید می‌کنم' "${HS[@
 chk verify-email2 "http://127.0.0.1:$P$VL" 200 'تأیید شد' "${HS[@]}" -X POST
 chk me-email2  "http://127.0.0.1:$P/v1/me" 200 'ali2@example.com' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"first_name":"علی","last_name":"تست","biz_type":"فروشگاه","email":"ali2@example.com"}'
 n=$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM mail_q WHERE kind=\"verify\"")["c"];'); [ "$n" -ge 1 ] || { echo "::error::email verification not sent automatically"; exit 1; }
+UIDN=$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT id FROM users WHERE phone=?",["09123334444"])["id"];')
+curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=act" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" -d "a=plan&uid=$UIDN&plan=adv&days=365&mode=set"
+curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=act" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" -d "a=plan&uid=$UIDN&plan=basic&days=30&mode=set"
+curl -s -o /dev/null -X POST "http://127.0.0.1:$Q/?p=act" -H "Cookie: __Host-tzadm=$SK" --data-urlencode "csrf=$CS" -d "a=ent_over&uid=$UIDN&plan_only=on&f%5Bweb%5D=on&f%5Bfonts%5D=off&lim%5Bdevices%5D=4"
+php -r 'require "'"$A"'/bootstrap.php"; $u=App::one("SELECT * FROM users WHERE phone=?",["09123334444"]); $e=entitlements($u);
+ if ($e["plan"]!=="basic" || !$e["enforce"] || !in_array("web",$e["features"],true) || in_array("fonts",$e["features"],true) || $e["limits"]["devices"]!==4) { echo "::error::admin downgrade/override failed ".json_encode([$e["plan"],$e["enforce"],$e["limits"]]); exit(1); } echo "✓ plan downgrade + per-customer features
+";' || exit 1
+chk admin:user-ent "http://127.0.0.1:$Q/?p=user&id=$UIDN" 200 'کنترل امکانات' -H "Cookie: __Host-tzadm=$SK"
 chk admin:mailcamp2 "http://127.0.0.1:$Q/?p=mailcamp" 200 'تخفیف' -H "Cookie: __Host-tzadm=$SK"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
