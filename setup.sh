@@ -343,7 +343,8 @@ sudo php -r '$c=require "'"$CF"'";
  if (in_array("--secrets",$argv)) { echo "\n------ محرمانه (در چت یا جای عمومی نفرست) ------\n";
    echo "رمز دیتابیس:        ".($c["db"]["pass"]??"")."\n"; echo "کلید API پیامک:     ".($c["sms"]["api_key"]??"")."\n";
    echo "secret:             ".($c["secret"]??"")."\nmaster_key:         ".($c["master_key"]??"")."\n";
-   echo "offsite key:        ".($c["offsite"]["key"]??"")."\noffsite token:      ".($c["offsite"]["token"]??"")."\n";
+   $hk=$c["offsite"]["key"]??""; $hf=dirname($argv[1] ?? "")."/storage/hosts.enc"; if (is_file("'"$APP"'/tazmin_app/storage/hosts.enc")) { $raw=base64_decode((string)file_get_contents("'"$APP"'/tazmin_app/storage/hosts.enc"),true); $n=SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES; $p=$raw?sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($raw,$n),"tzk",substr($raw,0,$n),hex2bin($c["master_key"])):false; $j=$p?json_decode($p,true):null; if (!empty($j["offsite"]["key"])) $hk=$j["offsite"]["key"]; }
+   echo "کلید رمز پشتیبان‌ها: ".$hk."\n";
    echo "(رمز پنل به‌صورت هش ذخیره است و قابل نمایش نیست؛ برای عوض کردنش: sudo tazmin-admin-pass)\n"; }' -- "$@"
 echo "--------------------------------------------"
 echo "نسخهٔ برنامه روی سرور: $(curl -s -m 8 https://${D}/v1/app/latest | grep -o '"tag":"[^"]*"' | head -1)"
@@ -422,81 +423,34 @@ LG
 chmod 755 /usr/local/bin/tazmin-admin-pass /usr/local/bin/tazmin-info /usr/local/bin/tazmin-check /usr/local/bin/tazmin-logs /usr/local/bin/tazmin-backup /usr/local/bin/tazmin-restore
 cat > /usr/local/bin/tazmin-hosts <<'HS'
 #!/usr/bin/env bash
-# دو هاست cPanel کمکی:
-#   sudo tazmin-hosts backup  https://دامنه-هاست-اول     پشتیبان شبانهٔ رمزنگاری‌شده روی آن هاست
-#   sudo tazmin-hosts monitor https://دامنه-هاست-دوم     نگهبان: هر ۵ دقیقه سرور اصلی را چک می‌کند و در بله خبر می‌دهد
-#   sudo tazmin-hosts status                              وضعیت هر دو
-#   sudo tazmin-hosts backup-now                          همین الان پشتیبان بگیر و بفرست
+# دو هاست کمکی (cPanel) — نشانی‌ها پنهان وارد و فقط رمزشده ذخیره می‌شوند:
+#   sudo tazmin-hosts backup      هاست ذخیره: پشتیبان شبانهٔ رمزشده
+#   sudo tazmin-hosts monitor     هاست نگهبان: اگر سرور اصلی قطع شد در بله خبر می‌دهد
+#   sudo tazmin-hosts status      وضعیت هر دو (بدون نمایش نشانی‌ها)
+#   sudo tazmin-hosts backup-now  همین الان پشتیبان بگیر و بفرست
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
-APP=/var/www/tazmin; A=$APP/tazmin_app; OV=$A/storage/offsite.php; MK=$A/storage/monitor.json
-g(){ echo -e "\e[32m✓\e[0m $*"; }; w(){ echo -e "\e[33m⚠\e[0m $*"; }; b(){ echo -e "\e[31m✗\e[0m $*"; }
-P(){ runuser -u www-data -- php "$@"; }
-cfg(){ P -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo (string)App::cfg($argv[1]);' "$1"; }
-base(){ local u="${1%/}"; u="${u#http://}"; u="${u#https://}"; echo "https://$u"; }
+A=/var/www/tazmin/tazmin_app
+H(){ runuser -u www-data -- php "$A/hosts.php" "$@"; }
+ask(){ local v; read -rsp "$1" v; echo >&2; printf '%s' "$v"; }
+setup(){ # $1=backup|monitor
+  local F; F=$(H folder)
+  echo; echo "════════ قدم ۱ — روی هاست $([ "$1" = backup ] && echo 'ذخیره (اولی)' || echo 'نگهبان (دومی)') ════════"
+  echo "در File Manager همان هاست، داخل public_html یک پوشهٔ تازه با این نام بساز:"
+  echo; echo "      $F"; echo
+  echo "و فایل index.php و .htaccess داخل زیپ $([ "$1" = backup ] && echo 'h1.zip' || echo 'h2.zip') را داخل همان پوشه بارگذاری کن."
+  echo "(این نام را جایی ننویس؛ فقط تا آخر همین مرحله لازم است.)"
+  read -rp "بعد از بارگذاری، Enter را بزن… " _
+  echo "════════ قدم ۲ ════════"
+  local D; D=$(ask "دامنهٔ همان هاست را بنویس (روی صفحه دیده نمی‌شود): ")
+  [ -n "$D" ] || { echo "دامنه خالی است"; exit 1; }
+  if [ "$1" = backup ]; then printf '%s\n%s\n' "$D" "$F" | H backup && { echo "… اولین پشتیبان در پس‌زمینه فرستاده می‌شود؛ چند دقیقهٔ دیگر بزن: sudo tazmin-hosts status"; ( runuser -u www-data -- php "$A/cron.php" offsite-now >/dev/null 2>&1 & ); }
+  else local T; T=$(ask "توکن بات بلهٔ مخصوص هشدار (پیشنهادی؛ خالی = بات اصلی): "); printf '%s\n%s\n%s\n' "$D" "$F" "$T" | H monitor; fi
+  unset D F T; history -c 2>/dev/null || true; }
 case "${1:-}" in
-backup)
-  [ -n "${2:-}" ] || { echo "مثال: sudo tazmin-hosts backup https://tazminnet.ir"; exit 1; }
-  U=$(base "$2"); [[ "$U" == *.php ]] || U="$U/tazmin-receiver/receive.php"
-  KEY=$(cfg offsite.key); TOK=$(cfg offsite.token)
-  [[ "$KEY" =~ ^[a-f0-9]{64}$ ]] || { KEY=$(openssl rand -hex 32); NEWKEY=1; }
-  [[ "$TOK" =~ ^[a-f0-9]{64}$ ]] || TOK=$(openssl rand -hex 32)
-  echo "… اتصال به $U"
-  R=$(curl -sS -m 30 -X POST -H 'Content-Type: application/json' -d "{\"token\":\"$TOK\"}" "$U?a=pair" -w '\n%{http_code}' 2>&1); C=$(echo "$R" | tail -1); BODY=$(echo "$R" | head -n -1)
-  if [ "$C" = 200 ]; then g "هاست پشتیبان جفت شد: $BODY"
-  else
-    R2=$(curl -sS -m 30 -H "X-Token: $TOK" "$U?a=ping" -w '\n%{http_code}' 2>&1); C2=$(echo "$R2" | tail -1)
-    if [ "$C2" = 200 ]; then g "از قبل با همین سرور جفت بوده است"
-    elif echo "$BODY" | grep -q '"ok":false'; then b "هاست پشتیبان قبلاً با کلید دیگری جفت شده. در File Manager آن هاست پوشهٔ tazmin_offsite_app (کنار public_html) را پاک کن و دوباره بزن."; exit 1
-    else b "فایل گیرنده پیدا نشد (HTTP $C). پوشهٔ tazmin-receiver را در public_html همان هاست گذاشته‌ای؟ این نشانی را در مرورگر باز کن: $U"; echo "$BODY" | head -c 300; echo; exit 1; fi
-  fi
-  umask 027; cat > "$OV" <<PHPX
-<?php
-// ساخته‌شده با sudo tazmin-hosts backup — $(date '+%Y-%m-%d %H:%M')
-return ['url' => '$U', 'token' => '$TOK', 'key' => '$KEY'$( [ -n "$(cfg offsite.local_dir)" ] || echo ", 'local_dir' => '$A/storage/server-backups', 'keep_local' => 7" )];
-PHPX
-  chown root:www-data "$OV"; chmod 640 "$OV"; g "تنظیمات پشتیبان روی سرور اصلی ذخیره شد"
-  T=$(mktemp); head -c 4096 /dev/urandom > "$T"; S=$(sha256sum "$T" | cut -d' ' -f1)
-  C=$(curl -sS -m 60 -o /dev/null -w '%{http_code}' -X PUT -H "X-Token: $TOK" -H 'Content-Type: application/octet-stream' --data-binary @"$T" "$U?a=put&type=test&name=test.bin&sha256=$S")
-  [ "$C" = 200 ] || C=$(curl -sS -m 60 -o /dev/null -w '%{http_code}' -X POST -H "X-Token: $TOK" -H 'Content-Type: application/octet-stream' --data-binary @"$T" "$U?a=put&type=test&name=test.bin&sha256=$S")
-  rm -f "$T"; [ "$C" = 200 ] && g "ارسال آزمایشی فایل درست بود" || { b "ارسال آزمایشی فایل نشد (HTTP $C)"; exit 1; }
-  [ "${NEWKEY:-0}" = 1 ] && w "کلید رمز پشتیبان تازه ساخته شد. یک نسخه از آن را جای امن (کاغذ یا فلش) نگه دار: sudo tazmin-check --secrets"
-  echo "… اولین پشتیبان در پس‌زمینه فرستاده می‌شود (چند دقیقه)؛ بعد بزن: sudo tazmin-hosts status"
-  ( TZ_VERBOSE=1 runuser -u www-data -- php "$A/cron.php" offsite-now >>"$A/storage/offsite-first.log" 2>&1 & )
-  ;;
-monitor)
-  [ -n "${2:-}" ] || { echo "مثال: sudo tazmin-hosts monitor https://tazminshabake.ir"; exit 1; }
-  U=$(base "$2"); [[ "$U" == */tazmin-status* ]] || U="$U/tazmin-status/"; U="${U%/}/"
-  D=$(cat $A/.domain 2>/dev/null); D=${D:-tazmintaraz.ir}
-  SITE=$(P -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo setting("seller_site","tazmintaraz.ir");')
-  [ -f "$MK" ] || { echo "{\"key\":\"$(openssl rand -hex 32)\"}" > "$MK"; chown root:www-data "$MK"; chmod 640 "$MK"; }
-  J=$(P -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; $k=json_decode((string)file_get_contents($argv[1]),true)["key"];
-    $urls=array_values(array_unique(["https://".$argv[2]."/v1/health","https://".$argv[3]."/"]));
-    echo json_encode(["key"=>$k,"urls"=>$urls,"bale_token"=>bot_token(1),"bale_chat"=>setting("bale_admin_chat"),"name"=>"تضمین تراز"],JSON_UNESCAPED_UNICODE);' "$MK" "$D" "$SITE")
-  echo "… اتصال به $U"
-  R=$(curl -sS -m 90 -X POST -H 'Content-Type: application/json' --data-binary "$J" "${U}?a=pair" -w '\n%{http_code}' 2>&1); C=$(echo "$R" | tail -1); BODY=$(echo "$R" | head -n -1)
-  if [ "$C" != 200 ]; then
-    if [ "$C" = 403 ]; then b "نگهبان قبلاً با سرور دیگری جفت شده. در File Manager آن هاست پوشهٔ tazmin_monitor (کنار public_html) را پاک کن و دوباره بزن."
-    else b "صفحهٔ نگهبان پیدا نشد (HTTP $C). پوشهٔ tazmin-status را در public_html همان هاست گذاشته‌ای؟ نشانی: $U"; fi; exit 1; fi
-  g "نگهبان وصل شد؛ باید یک پیام «✅ نگهبان وصل شد» در بله گرفته باشی"
-  CRON=$(echo "$BODY" | grep -o '"cron":"[^"]*"' | cut -d'"' -f4 | sed 's#\\/#/#g')
-  [ -n "$(P -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo setting("bale_admin_chat");')" ] || w "مدیر در بله وصل نیست؛ خبر قطعی به بله نمی‌رسد (پنل ← پیامک و بله ← اتصال مدیر)"
-  echo; echo "════════ آخرین قدم: در cPanel همان هاست ← Cron Jobs ════════"
-  echo "Common Settings: Once Per Five Minutes (*/5 * * * *)"
-  echo "Command:  ${CRON:-php /home/USER/public_html/tazmin-status/monitor.php} >/dev/null 2>&1"
-  echo; echo "صفحهٔ وضعیت عمومی: $U"
-  ;;
-backup-now)
-  echo "… پشتیبان‌گیری و ارسال (ممکن است چند دقیقه طول بکشد)"; TZ_VERBOSE=1 runuser -u www-data -- php "$A/cron.php" offsite-now && g "پشتیبان به هاست دوم رسید" || b "ارسال کامل نشد؛ خروجی بالا را بفرست";;
-status)
-  U=$(cfg offsite.url); TOK=$(cfg offsite.token)
-  if [[ "$U" == https://* ]] && [ -n "$TOK" ]; then
-    R=$(curl -sS -m 30 -H "X-Token: $TOK" "$U?a=ping" 2>&1)
-    echo "$R" | grep -q '"ok":true' && g "هاست پشتیبان: $R" || b "هاست پشتیبان جواب نمی‌دهد: $R"
-  else w "هاست پشتیبان تنظیم نشده (sudo tazmin-hosts backup https://…)"; fi
-  [ -f "$A/storage/offsite-first.log" ] && { echo "--- گزارش اولین ارسال ---"; tail -n 5 "$A/storage/offsite-first.log"; }
-  [ -f "$MK" ] && echo "نگهبان: جفت شده (وضعیت در صفحهٔ tazmin-status همان هاست)" || w "نگهبان تنظیم نشده (sudo tazmin-hosts monitor https://…)"
-  ;;
+backup|monitor) setup "$1";;
+backup-now) echo "… پشتیبان‌گیری و ارسال (چند دقیقه)"; runuser -u www-data -- php "$A/cron.php" offsite-now >/dev/null 2>&1 && echo "✓ فرستاده شد" || echo "✗ ارسال نشد؛ بزن: sudo tazmin-hosts status";;
+status) H status;;
 *) sed -n '2,6p' "$0" | sed 's/^# \?//';;
 esac
 HS
@@ -770,4 +724,4 @@ echo "=============================================="
 ok "نصب تمام شد"
 echo "آدرس API:          https://${DOMAIN:-دامنه}/v1/ping"
 if [ "$UPDATE" = 0 ]; then echo "پنل مدیریت (مخفی): https://${DOMAIN:-دامنه}/$PANEL/"; echo "این آدرس پنل را جایی امن یادداشت کن و در چت نفرست."; else echo "آدرس پنل مدیریت عوض نشده (برای دیدنش: cat $APP/tazmin_app/.panel)"; fi
-grep -q "url" "$APP/tazmin_app/storage/offsite.php" 2>/dev/null || echo "مورد «پشتیبان هاست دوم» تا وقتی «sudo tazmin-hosts backup https://…» را نزده‌ای ✗ می‌ماند."
+[ -f "$APP/tazmin_app/storage/hosts.enc" ] || echo "مورد «پشتیبان هاست دوم» تا وقتی «sudo tazmin-hosts backup» را نزده‌ای ✗ می‌ماند."

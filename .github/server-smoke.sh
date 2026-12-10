@@ -94,5 +94,16 @@ php -r 'require "'"$A"'/bootstrap.php"; $w=App::one("SELECT * FROM wipe_log ORDE
  if (!is_file($f)) { echo "::error::hold file missing\n"; exit(1); } if (!in_array(($c["hold"]??""), array_column(hold_list("hold_q"),"name"), true)) { echo "::error::hold not queued\n"; exit(1); }
  if (hold_restore($c["hold"]) < 0) { echo "::error::hold restore failed\n"; exit(1); } echo "✓ hidden hold + restore\n";' || exit 1
 grep -q 'سرور دوم' /tmp/body && { echo "::error::second server mentioned to customer"; exit 1; } || true
+# هاست‌های کمکی: جفت شدن، ارسال، نگهبان؛ هیچ نشانی ساده‌ای ذخیره نشود
+HT=$(mktemp -d); for h in 1 2; do mkdir -p $HT/h$h/public_html/abcdefgh1234$h; done
+cp "$S/hosts/r/index.php" $HT/h1/public_html/abcdefgh12341/; cp "$S/hosts/m/index.php" $HT/h2/public_html/abcdefgh12342/
+php -S 127.0.0.1:8095 -t $HT/h1/public_html >/dev/null 2>&1 & R1=$!; php -S 127.0.0.1:8096 -t $HT/h2/public_html >/dev/null 2>&1 & R2=$!; sleep 1
+printf 'http://127.0.0.1:8095\nabcdefgh12341\n' | TZ_HOSTS_TEST=1 php "$A/hosts.php" backup >/dev/null || { echo "::error::backup host pair"; exit 1; }
+printf 'http://127.0.0.1:8096\nabcdefgh12342\n\n' | TZ_HOSTS_TEST=1 php "$A/hosts.php" monitor >/dev/null || { echo "::error::monitor host pair"; exit 1; }
+php "$A/cron.php" offsite-now >/dev/null || { echo "::error::offsite send"; exit 1; }
+php "$A/hosts.php" status > /tmp/hst.txt; grep -q 'نسخهٔ کامل سرور: [1-9]' /tmp/hst.txt || { echo "::error::host status"; cat /tmp/hst.txt; exit 1; }
+[ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8095/abcdefgh12341/?a=ping')" = 404 ] || { echo "::error::receiver not hidden"; exit 1; }
+grep -rqs '127.0.0.1:809' "$A/storage" $HT/h1/.cache $HT/h2/.cache && { echo "::error::host address stored in plain text"; exit 1; }
+kill $R1 $R2 2>/dev/null; echo "✓ hidden helper hosts"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
