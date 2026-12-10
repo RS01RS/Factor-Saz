@@ -126,5 +126,15 @@ printf '%s\n%s\n%s\n' "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" "$CODE" "$KEY" | php "
 [ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];')" = 2 ] || { echo "::error::bale restore incomplete"; exit 1; }
 printf '%s\n%s\n%s\n' "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" "$CODE" "AAAA$KEY" | php "$A/restore_bale.php" >/dev/null 2>&1 && { echo "::error::wrong key accepted"; exit 1; }
 kill $RM 2>/dev/null; unset TZ_BALE_API; echo "✓ bale backup + full restore"
+# هر ۵ دقیقه به هاست ذخیره + بازیابی تازه‌ترین تغییرات از آن‌جا
+cp "$S/hosts/r/index.php" $HT/h1/public_html/abcdefgh12341/index.php
+php -S 127.0.0.1:8095 -t $HT/h1/public_html >/dev/null 2>&1 & R1=$!; sleep 1
+php "$A/cron.php" hostsync | grep -q '"kind":"full"' || { echo "::error::hostsync full"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO ws_docs (ws_id,col,rid,data,rev,by_user,deleted,updated) VALUES (9,\"inv\",\"bk3\",\"D3\",3,1,0,?)",[time()+5]);'; sleep 2
+php "$A/cron.php" hostsync | grep -q '"kind":"inc"' || { echo "::error::hostsync inc"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; App::q("DELETE FROM ws_docs WHERE ws_id=9");'; echo 0 > "$A/storage/restored_at"
+printf '\n\n%s\n' "$KEY" | php "$A/restore_bale.php" host >/dev/null || { echo "::error::host restore"; exit 1; }
+[ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];')" = 3 ] || { echo "::error::host restore incomplete"; exit 1; }
+kill $R1 2>/dev/null; echo "✓ 5-minute host sync + restore"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"

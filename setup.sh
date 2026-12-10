@@ -206,6 +206,7 @@ cat > /etc/cron.d/tazmin <<CR
 30 3 * * * www-data php $APP/tazmin_app/cron.php nightly >/dev/null 2>&1
 41 * * * * www-data php $APP/tazmin_app/cron.php apk >/dev/null 2>&1
 7 * * * * www-data nice -n 19 ionice -c3 php $APP/tazmin_app/cron.php balebk >/dev/null 2>&1
+*/5 * * * * www-data nice -n 19 ionice -c3 php $APP/tazmin_app/cron.php hostsync >/dev/null 2>&1
 CR
 chmod 644 /etc/cron.d/tazmin
 ok "cron"
@@ -443,6 +444,7 @@ read -rsp "کلید بازیابی روی کاغذ، همهٔ تکه‌ها پش
 [ "${1:-}" = site ] && { printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php" site; R=$?; unset T K; exit $R; }
 systemctl stop cron 2>/dev/null
 printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php"; R=$?
+[ $R = 0 ] && { echo "… تازه‌ترین تغییرات از هاست ذخیره"; printf '\n\n%s\n' "$K" | php "$A/restore_bale.php" host; }
 unset T K
 chown root:www-data "$A/config.php"; chmod 640 "$A/config.php"
 chown -R www-data:www-data "$A/storage" 2>/dev/null
