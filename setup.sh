@@ -85,6 +85,7 @@ for u in "${URLS[@]}"; do
   curl -fsSL --retry 4 --retry-delay 3 --connect-timeout 20 --max-time 400 -o "$T/s.enc" "$u" && [ -s "$T/s.enc" ] && break || warn "دانلود از یک آینه نشد، آینهٔ بعدی…"
 done
 if [ ! -s "$T/s.enc" ] && [ -s "$APP/tazmin_app/storage/push/server.enc" ]; then cp "$APP/tazmin_app/storage/push/server.enc" "$T/s.enc"; warn "گیت‌هاب در دسترس نبود؛ کد سرور از نسخهٔ ارسال‌شده به خود سرور برداشته شد"; fi
+SD=$(dirname "$(readlink -f "$0" 2>/dev/null || echo .)"); if [ ! -s "$T/s.enc" ] && [ -s "$SD/server.enc" ]; then cp "$SD/server.enc" "$T/s.enc"; warn "اینترنت گیت‌هاب در دسترس نبود؛ کد سرور از فایل server.enc کنار همین اسکریپت برداشته شد"; fi
 [ -s "$T/s.enc" ] || { echo "دانلود کد سرور انجام نشد (اینترنت سرور را چک کن)"; exit 1; }
 printf '%s' "$SRC_PASS" > "$T/p"; chmod 600 "$T/p"
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$T/s.enc" -out "$T/s.zip" -pass file:"$T/p" 2>/dev/null || { echo "رمز سورس اشتباه است"; exit 1; }
