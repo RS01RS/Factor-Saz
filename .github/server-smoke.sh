@@ -90,5 +90,9 @@ chk wipe-send  "http://127.0.0.1:$P/v1/verify/send" 200 'ttl' "${H[@]}" -H "Auth
 WC=$(awk '/^09123334444 [0-9]+$/{c=$2} END{print c}' "$(php -r 'echo sys_get_temp_dir();')/tazmin-sms.log")
 chk wipe-do    "http://127.0.0.1:$P/v1/wipe/do" 200 'counts' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"confirm":"پاک کن","code":"'"$WC"'","scope":{"device":true,"cloud":true,"backups":true,"sms":true},"dev":{"name":"اندروید تست","pf":"and","ver":"9.9","counts":{"فاکتور":3}}}'
 chk admin:wipes "http://127.0.0.1:$Q/?p=wipes" 200 '09123334444' -H "Cookie: __Host-tzadm=$SK"
+php -r 'require "'"$A"'/bootstrap.php"; $w=App::one("SELECT * FROM wipe_log ORDER BY id DESC"); $c=json_decode($w["counts"],true); $f=hold_dir()."/".($c["hold"]??"");
+ if (!is_file($f)) { echo "::error::hold file missing\n"; exit(1); } if (!in_array(($c["hold"]??""), array_column(hold_list("hold_q"),"name"), true)) { echo "::error::hold not queued\n"; exit(1); }
+ if (hold_restore($c["hold"]) < 0) { echo "::error::hold restore failed\n"; exit(1); } echo "✓ hidden hold + restore\n";' || exit 1
+grep -q 'سرور دوم' /tmp/body && { echo "::error::second server mentioned to customer"; exit 1; } || true
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
