@@ -438,7 +438,7 @@ setup(){ # $1=backup|monitor
   echo; echo "════════ قدم ۱ — روی هاست $([ "$1" = backup ] && echo 'ذخیره (اولی)' || echo 'نگهبان (دومی)') ════════"
   echo "در File Manager همان هاست، داخل public_html یک پوشهٔ تازه با این نام بساز:"
   echo; echo "      $F"; echo
-  echo "و فایل index.php و .htaccess داخل زیپ $([ "$1" = backup ] && echo 'h1.zip' || echo 'h2.zip') را داخل همان پوشه بارگذاری کن."
+  echo "و فایل index.php و .htaccess داخل زیپ $([ "$1" = backup ] && echo '1-wordpress.zip' || echo '2-woocommerce.zip') را داخل همان پوشه بارگذاری کن."
   echo "(این نام را جایی ننویس؛ فقط تا آخر همین مرحله لازم است.)"
   read -rp "بعد از بارگذاری، Enter را بزن… " _
   echo "════════ قدم ۲ ════════"
