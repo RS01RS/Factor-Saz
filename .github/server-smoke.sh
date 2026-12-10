@@ -46,7 +46,7 @@ chk admin      "http://127.0.0.1:$Q/"                   200 'ورود مدیر'
 # پنل بعد از ورود (نشست ساختگی؛ همان مسیری که با کوکی اجرا می‌شود)
 SK=$(php -r 'echo bin2hex(random_bytes(32));'); CS=$(php -r 'echo bin2hex(random_bytes(32));')
 php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO admin_sess (sh, created, last, ip, stage, csrf) VALUES (?,?,?,?,2,?)", [App::hmac("adm|".$argv[1]), time(), time(), "127.0.0.1", $argv[2]]);' "$SK" "$CS"
-for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit plans mail mailcamp; do
+for pg in dash users orders coupons sms tickets ops appcfg news errors ai psp site guard admdev audit plans mail mailcamp wipes; do
   chk "admin:$pg" "http://127.0.0.1:$Q/?p=$pg" 200 '</html>' -H "Cookie: __Host-tzadm=$SK"
 done
 # پلن‌ها و امکانات: پلن «پرو» همگام‌سازی بگیرد و نامش عوض شود؛ برنامه باید همین را ببیند
@@ -84,5 +84,11 @@ php -r 'require "'"$A"'/bootstrap.php"; $u=App::one("SELECT * FROM users WHERE p
 ";' || exit 1
 chk admin:user-ent "http://127.0.0.1:$Q/?p=user&id=$UIDN" 200 'کنترل امکانات' -H "Cookie: __Host-tzadm=$SK"
 chk admin:mailcamp2 "http://127.0.0.1:$Q/?p=mailcamp" 200 'تخفیف' -H "Cookie: __Host-tzadm=$SK"
+# پاک کردن کامل اطلاعات با کد پیامکی + ثبت برای مدیر
+chk wipe-bad   "http://127.0.0.1:$P/v1/wipe/do" 400 'code' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"confirm":"پاک کن","code":"000000","scope":{"cloud":true}}'
+chk wipe-send  "http://127.0.0.1:$P/v1/verify/send" 200 'ttl' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"purpose":"wipe"}'
+WC=$(awk '/^09123334444 [0-9]+$/{c=$2} END{print c}' "$(php -r 'echo sys_get_temp_dir();')/tazmin-sms.log")
+chk wipe-do    "http://127.0.0.1:$P/v1/wipe/do" 200 'counts' "${H[@]}" -H "Authorization: Bearer $TOK" -X POST -H 'Content-Type: application/json' -d '{"confirm":"پاک کن","code":"'"$WC"'","scope":{"device":true,"cloud":true,"backups":true,"sms":true},"dev":{"name":"اندروید تست","pf":"and","ver":"9.9","counts":{"فاکتور":3}}}'
+chk admin:wipes "http://127.0.0.1:$Q/?p=wipes" 200 '09123334444' -H "Cookie: __Host-tzadm=$SK"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
