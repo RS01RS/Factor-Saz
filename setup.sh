@@ -205,6 +205,7 @@ cat > /etc/cron.d/tazmin <<CR
 17 * * * * www-data php $APP/tazmin_app/cron.php cleanup >/dev/null 2>&1
 30 3 * * * www-data php $APP/tazmin_app/cron.php nightly >/dev/null 2>&1
 41 * * * * www-data php $APP/tazmin_app/cron.php apk >/dev/null 2>&1
+7 * * * * www-data nice -n 19 ionice -c3 php $APP/tazmin_app/cron.php balebk >/dev/null 2>&1
 CR
 chmod 644 /etc/cron.d/tazmin
 ok "cron"
@@ -421,6 +422,37 @@ cat > /usr/local/bin/tazmin-logs <<'LG'
 sudo sh -c 'tail -f /var/log/nginx/error.log /var/log/php*-fpm.log'
 LG
 chmod 755 /usr/local/bin/tazmin-admin-pass /usr/local/bin/tazmin-info /usr/local/bin/tazmin-check /usr/local/bin/tazmin-logs /usr/local/bin/tazmin-backup /usr/local/bin/tazmin-restore
+cat > /usr/local/bin/tazmin-backup-key <<'BK'
+#!/usr/bin/env bash
+# ساخت کلید بازیابی پشتیبان‌های بله (فقط یک بار نشان داده می‌شود)
+[ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+runuser -u www-data -- php /var/www/tazmin/tazmin_app/hosts.php bk-key "${1:-}"
+BK
+chmod 755 /usr/local/bin/tazmin-backup-key
+cat > /usr/local/bin/tazmin-restore-bale <<'RB'
+#!/usr/bin/env bash
+# بازگرداندن کامل همه‌چیز از پشتیبان‌های بله روی همین سرور (بعد از نصب تازه با setup.sh)
+#   sudo tazmin-restore-bale        سرور اصلی + همهٔ مشتری‌ها
+#   sudo tazmin-restore-bale site   یکی از سایت‌های cPanel (خروجی در /root/site-restore-…)
+[ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+A=/var/www/tazmin/tazmin_app
+if [ "${1:-}" != site ]; then echo "⚠️ همهٔ اطلاعات فعلی این سرور با پشتیبان جایگزین می‌شود."; read -rp "ادامه؟ (yes) " OK; [ "$OK" = yes ] || exit 1; fi
+read -rsp "توکن بات مدیر (دیده نمی‌شود): " T; echo
+read -rp "کد بازیابی (از آخرین پیام بات): " C
+read -rsp "کلید بازیابی روی کاغذ، همهٔ تکه‌ها پشت سر هم (دیده نمی‌شود): " K; echo
+[ "${1:-}" = site ] && { printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php" site; R=$?; unset T K; exit $R; }
+systemctl stop cron 2>/dev/null
+printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php"; R=$?
+unset T K
+chown root:www-data "$A/config.php"; chmod 640 "$A/config.php"
+chown -R www-data:www-data "$A/storage" 2>/dev/null
+BR=$(php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo backup_root();' 2>/dev/null); [ -n "$BR" ] && chown -R www-data:www-data "$BR" 2>/dev/null
+runuser -u www-data -- php "$A/install.php" migrate >/dev/null 2>&1
+systemctl start cron 2>/dev/null; systemctl reload php*-fpm 2>/dev/null
+[ $R = 0 ] && { echo; echo "✅ تمام شد. حالا در ArvanCloud رکورد A دامنه‌ها را روی IP همین سرور بگذار؛"; echo "   مشتری‌ها با همان حساب و اطلاعات، بدون ورود دوباره، ادامه می‌دهند."; echo "   بعد بزن: sudo tazmin-check"; }
+exit $R
+RB
+chmod 755 /usr/local/bin/tazmin-restore-bale
 cat > /usr/local/bin/tazmin-hosts <<'HS'
 #!/usr/bin/env bash
 # دو هاست کمکی (cPanel) — نشانی‌ها پنهان وارد و فقط رمزشده ذخیره می‌شوند:

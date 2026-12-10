@@ -112,5 +112,19 @@ php -r 'require "'"$A"'/bootstrap.php"; setting_set("bale_admin_chat","777"); se
  $t0=microtime(true); abot_handle(["message"=>["chat"=>["id"=>999,"type"=>"private"],"text"=>"📊 وضعیت سرور"]]); if (microtime(true)-$t0>1) { echo "::error::stranger got processed\n"; exit(1); }
  echo "✓ admin bot reports + strangers ignored\n";' || exit 1
 chk abot-wrong "http://127.0.0.1:$P/v1/bot/adm/wrongsecret" 200 'ok' "${H[@]}" -X POST -H 'Content-Type: application/json' -d '{"message":{"chat":{"id":777},"text":"x"}}'
+# پشتیبان رمزشده در بله + بازیابی کامل (با بلهٔ ساختگی)
+MB=$(dirname "$0")/mock/bale.php; rm -rf "$(php -r 'echo sys_get_temp_dir();')/mockbale"
+php -S 127.0.0.1:8099 "$MB" >/dev/null 2>&1 & RM=$!; sleep 1; export TZ_BALE_API=http://127.0.0.1:8099
+KEY=$(php "$A/hosts.php" bk-key | grep -o ')  [A-Za-z0-9+/=]*' | sed 's/)  //' | tr -d '\n')
+php -r 'require "'"$A"'/bootstrap.php"; setting_set("bale_admin_chat","777"); setting_set("bale_admin_token", seal("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ")); App::q("INSERT INTO ws_docs (ws_id,col,rid,data,rev,by_user,deleted,updated) VALUES (9,\"inv\",\"bk1\",\"D1\",1,1,0,?)",[time()]);'
+php "$A/cron.php" balebk | grep -q '"kind":"M"' || { echo "::error::bale backup M"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO ws_docs (ws_id,col,rid,data,rev,by_user,deleted,updated) VALUES (9,\"inv\",\"bk2\",\"D2\",2,1,0,?)",[time()+5]);'; sleep 1
+php "$A/cron.php" balebk H | grep -q '"kind":"H"' || { echo "::error::bale backup H"; exit 1; }
+CODE=$(php -r 'require "'"$A"'/bootstrap.php"; require_once "'"$A"'/lib/balebk.php"; echo bk_state()["code"];')
+php -r 'require "'"$A"'/bootstrap.php"; App::q("DELETE FROM ws_docs WHERE ws_id=9");'
+printf '%s\n%s\n%s\n' "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" "$CODE" "$KEY" | php "$A/restore_bale.php" >/dev/null || { echo "::error::bale restore"; exit 1; }
+[ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];')" = 2 ] || { echo "::error::bale restore incomplete"; exit 1; }
+printf '%s\n%s\n%s\n' "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" "$CODE" "AAAA$KEY" | php "$A/restore_bale.php" >/dev/null 2>&1 && { echo "::error::wrong key accepted"; exit 1; }
+kill $RM 2>/dev/null; unset TZ_BALE_API; echo "✓ bale backup + full restore"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
