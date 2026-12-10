@@ -105,5 +105,12 @@ php "$A/hosts.php" status > /tmp/hst.txt; grep -q 'نسخهٔ کامل سرور:
 [ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8095/abcdefgh12341/?a=ping')" = 404 ] || { echo "::error::receiver not hidden"; exit 1; }
 grep -rqs '127.0.0.1:809' "$A/storage" $HT/h1/.cache $HT/h2/.cache && { echo "::error::host address stored in plain text"; exit 1; }
 kill $R1 $R2 2>/dev/null; echo "✓ hidden helper hosts"
+# بات مدیر: گزارش‌ها ساخته شوند و غریبه‌ها هیچ جوابی نگیرند
+php -r 'require "'"$A"'/bootstrap.php"; setting_set("bale_admin_chat","777"); setting_set("bale_admin_token", seal("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+ foreach (["abot_server","abot_users","abot_sales","abot_tickets","abot_hosts","abot_wipes","abot_security"] as $f) { $x=$f(); if (!is_string($x) || mb_strlen($x)<10) { echo "::error::$f\n"; exit(1);} }
+ if (!str_contains(abot_user("0912"), "0") && !str_contains(abot_user("0912"), "پیدا")) { echo "::error::abot_user\n"; exit(1); }
+ $t0=microtime(true); abot_handle(["message"=>["chat"=>["id"=>999,"type"=>"private"],"text"=>"📊 وضعیت سرور"]]); if (microtime(true)-$t0>1) { echo "::error::stranger got processed\n"; exit(1); }
+ echo "✓ admin bot reports + strangers ignored\n";' || exit 1
+chk abot-wrong "http://127.0.0.1:$P/v1/bot/adm/wrongsecret" 200 'ok' "${H[@]}" -X POST -H 'Content-Type: application/json' -d '{"message":{"chat":{"id":777},"text":"x"}}'
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
