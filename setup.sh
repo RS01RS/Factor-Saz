@@ -427,6 +427,7 @@ cat > /usr/local/bin/tazmin-hosts <<'HS'
 #   sudo tazmin-hosts backup      هاست ذخیره: پشتیبان شبانهٔ رمزشده
 #   sudo tazmin-hosts monitor     هاست نگهبان: اگر سرور اصلی قطع شد در بله خبر می‌دهد
 #   sudo tazmin-hosts status      وضعیت هر دو (بدون نمایش نشانی‌ها)
+#   sudo tazmin-hosts monitor-bot عوض کردن بات بلهٔ هشدار نگهبان
 #   sudo tazmin-hosts backup-now  همین الان پشتیبان بگیر و بفرست
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
@@ -451,8 +452,9 @@ case "${1:-}" in
 backup|monitor) setup "$1";;
 backup-now) echo "… پشتیبان‌گیری و ارسال (چند دقیقه)"; runuser -u www-data -- php "$A/cron.php" offsite-now >/dev/null 2>&1 && echo "✓ فرستاده شد" || echo "✗ ارسال نشد؛ بزن: sudo tazmin-hosts status";;
 status) H status;;
+monitor-bot) T=$(ask "توکن بات هشدار (دیده نمی‌شود): "); printf '%s\n' "$T" | H monitor-bot; unset T;;
 diag) F=$(ask "نام پوشه روی هاست (دیده نمی‌شود): "); D=$(ask "دامنهٔ همان هاست (دیده نمی‌شود): "); printf '%s\n%s\n' "$D" "$F" | H diag; unset D F;;
-*) sed -n '2,6p' "$0" | sed 's/^# \?//';;
+*) sed -n '2,7p' "$0" | sed 's/^# \?//';;
 esac
 HS
 chmod 755 /usr/local/bin/tazmin-hosts
