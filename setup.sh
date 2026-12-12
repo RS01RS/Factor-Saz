@@ -90,6 +90,8 @@ SD=$(dirname "$(readlink -f "$0" 2>/dev/null || echo .)"); if [ ! -s "$T/s.enc" 
 printf '%s' "$SRC_PASS" > "$T/p"; chmod 600 "$T/p"
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$T/s.enc" -out "$T/s.zip" -pass file:"$T/p" 2>/dev/null || { echo "رمز سورس اشتباه است"; exit 1; }
 rm -f "$T/p"; unzip -q "$T/s.zip" -d "$T/x"
+# نسخه‌ای از کد سرور و اسکریپت نصب برای «بستهٔ کامل» روزانه (تا بازیابی بدون گیت‌هاب هم ممکن باشد)
+mkdir -p /var/lib/tazmin && cp -f "$T/s.enc" /var/lib/tazmin/server.enc && cp -f "$(readlink -f "$0" 2>/dev/null || echo "$0")" /var/lib/tazmin/setup.sh 2>/dev/null; chgrp www-data /var/lib/tazmin /var/lib/tazmin/* 2>/dev/null; chmod 750 /var/lib/tazmin; chmod 640 /var/lib/tazmin/* 2>/dev/null || true
 # پیش از جایگزینی: اگر حتی یک فایل خطای نحوی داشت، نصب نمی‌شود و نسخهٔ فعلی دست نمی‌خورد
 if command -v php >/dev/null 2>&1; then
   BAD=$(find "$T/x" -name '*.php' -print0 | xargs -0 -n1 php -l 2>&1 | grep -v '^No syntax errors' | grep -v '^$' | head -3 || true)
@@ -208,6 +210,7 @@ cat > /etc/cron.d/tazmin <<CR
 41 * * * * www-data php $APP/tazmin_app/cron.php apk >/dev/null 2>&1
 7 * * * * www-data nice -n 19 ionice -c3 php $APP/tazmin_app/cron.php balebk >/dev/null 2>&1
 */5 * * * * www-data nice -n 19 ionice -c3 php $APP/tazmin_app/cron.php hostsync >/dev/null 2>&1
+*/10 * * * * www-data nice -n 19 ionice -c3 php $APP/tazmin_app/cron.php pkg tick >/dev/null 2>&1
 CR
 chmod 644 /etc/cron.d/tazmin
 ok "cron"
@@ -435,10 +438,28 @@ cat > /usr/local/bin/tazmin-restore-bale <<'RB'
 #!/usr/bin/env bash
 # بازگرداندن کامل همه‌چیز از پشتیبان‌های بله روی همین سرور (بعد از نصب تازه با setup.sh)
 #   sudo tazmin-restore-bale        سرور اصلی + همهٔ مشتری‌ها
-#   sudo tazmin-restore-bale site   یکی از سایت‌های cPanel (خروجی در /root/site-restore-…)
+#   sudo tazmin-restore-bale host   بدون بله، مستقیم از هاست ذخیره
 [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
 A=/var/www/tazmin/tazmin_app
+tz_fin(){ # بعد از هر نوع بازیابی: دسترسی‌ها، به‌روزرسانی دیتابیس، روشن کردن دوبارهٔ کارهای زمان‌دار
+  local A=/var/www/tazmin/tazmin_app
+  chown root:www-data "$A/config.php"; chmod 640 "$A/config.php"
+  chown -R www-data:www-data "$A/storage" 2>/dev/null
+  local BR; BR=$(php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo backup_root();' 2>/dev/null); [ -n "$BR" ] && chown -R www-data:www-data "$BR" 2>/dev/null
+  runuser -u www-data -- php "$A/install.php" migrate >/dev/null 2>&1
+  systemctl start cron 2>/dev/null; systemctl reload php*-fpm 2>/dev/null
+  [ "$1" = 0 ] && { echo; echo "✅ تمام شد. حالا در ArvanCloud رکورد A دامنه‌ها را روی IP همین سرور بگذار؛"; echo "   مشتری‌ها با همان حساب و اطلاعات، بدون ورود دوباره، ادامه می‌دهند."; echo "   بعد بزن: sudo tazmin-check"; }
+}
 if [ "${1:-}" != site ]; then echo "⚠️ همهٔ اطلاعات فعلی این سرور با پشتیبان جایگزین می‌شود."; read -rp "ادامه؟ (yes) " OK; [ "$OK" = yes ] || exit 1; fi
+if [ "${1:-}" = host ]; then # بدون بله: مستقیم از هاست ذخیره (اول فقط index.php را از 1-wordpress.zip دوباره روی همان پوشه بارگذاری کن)
+  echo "قبلش: فقط index.php را از 1-wordpress.zip دوباره در همان پوشهٔ هاست ذخیره بارگذاری کن (به .cache دست نزن)."
+  read -rsp "دامنهٔ هاست ذخیره (دیده نمی‌شود): " D; echo; read -rsp "نام پوشه (دیده نمی‌شود): " P; echo
+  echo "کلید بازیابی روی کاغذ: فقط تکهٔ ۱ و تکهٔ ۲ (تایپ دیده نمی‌شود)."
+  read -rsp "  تکهٔ ۱: " K1; echo; read -rsp "  تکهٔ ۲: " K2; echo; K="$K1|$K2"; unset K1 K2
+  systemctl stop cron 2>/dev/null
+  printf '\n%s|%s\n%s\n' "$D" "$P" "$K" | php "$A/restore_bale.php" hostonly; R=$?; unset D P K
+  tz_fin $R; exit $R
+fi
 read -rsp "توکن بات مدیر (دیده نمی‌شود): " T; echo
 read -rp "کد بازیابی (از آخرین پیام بات): " C
 echo "کلید بازیابی روی کاغذ: فقط تکهٔ ۱ و تکهٔ ۲ لازم است، بدون شماره و پرانتز (تایپ دیده نمی‌شود)."
@@ -448,15 +469,43 @@ systemctl stop cron 2>/dev/null
 printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php"; R=$?
 [ $R = 0 ] && { echo "… تازه‌ترین تغییرات از هاست ذخیره"; printf '\n\n%s\n' "$K" | php "$A/restore_bale.php" host; }
 unset T K
-chown root:www-data "$A/config.php"; chmod 640 "$A/config.php"
-chown -R www-data:www-data "$A/storage" 2>/dev/null
-BR=$(php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo backup_root();' 2>/dev/null); [ -n "$BR" ] && chown -R www-data:www-data "$BR" 2>/dev/null
-runuser -u www-data -- php "$A/install.php" migrate >/dev/null 2>&1
-systemctl start cron 2>/dev/null; systemctl reload php*-fpm 2>/dev/null
-[ $R = 0 ] && { echo; echo "✅ تمام شد. حالا در ArvanCloud رکورد A دامنه‌ها را روی IP همین سرور بگذار؛"; echo "   مشتری‌ها با همان حساب و اطلاعات، بدون ورود دوباره، ادامه می‌دهند."; echo "   بعد بزن: sudo tazmin-check"; }
+tz_fin $R
 exit $R
 RB
 chmod 755 /usr/local/bin/tazmin-restore-bale
+cat > /usr/local/bin/tazmin-restore-files <<'RF'
+#!/usr/bin/env bash
+# بازگرداندن همه‌چیز از فایل‌های دانلودشده (بدون نیاز به بله یا هاست):
+#   sudo tazmin-restore-files /root/پوشه
+# پوشه می‌تواند بستهٔ کامل (zip یا پوشهٔ بازشده‌اش) و/یا فایل‌های .tzp دانلودشده از چت بله را داشته باشد.
+[ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+A=/var/www/tazmin/tazmin_app; DIR="${1:-}"
+[ -n "$DIR" ] && [ -d "$DIR" ] || { echo "نام پوشه را بده: sudo tazmin-restore-files /root/پوشه"; exit 1; }
+echo "⚠️ همهٔ اطلاعات فعلی این سرور با پشتیبان جایگزین می‌شود."; read -rp "ادامه؟ (yes) " OK; [ "$OK" = yes ] || exit 1
+echo "کلید بازیابی روی کاغذ: فقط تکهٔ ۱ و تکهٔ ۲ (تایپ دیده نمی‌شود)."
+read -rsp "  تکهٔ ۱: " K1; echo; read -rsp "  تکهٔ ۲: " K2; echo; K="$K1|$K2"; unset K1 K2
+systemctl stop cron 2>/dev/null
+printf '\n\n%s\n' "$K" | php "$A/restore_bale.php" files "$(readlink -f "$DIR")"; R=$?; unset K
+chown root:www-data "$A/config.php"; chmod 640 "$A/config.php"; chown -R www-data:www-data "$A/storage" 2>/dev/null
+BR=$(php -r 'require "/var/www/tazmin/tazmin_app/bootstrap.php"; echo backup_root();' 2>/dev/null); [ -n "$BR" ] && chown -R www-data:www-data "$BR" 2>/dev/null
+runuser -u www-data -- php "$A/install.php" migrate >/dev/null 2>&1
+systemctl start cron 2>/dev/null; systemctl reload php*-fpm 2>/dev/null
+[ $R = 0 ] && { echo; echo "✅ تمام شد. حالا در ArvanCloud رکورد A دامنه‌ها را روی IP همین سرور بگذار."; echo "   اگر هاست ذخیره هنوز سالم است، برای تازه‌ترین تغییرات: sudo tazmin-restore-bale host"; echo "   بعد بزن: sudo tazmin-check"; }
+exit $R
+RF
+chmod 755 /usr/local/bin/tazmin-restore-files
+cat > /usr/local/bin/tazmin-backup-link <<'BL'
+#!/usr/bin/env bash
+# لینک مستقیم دانلود «بستهٔ کامل» (هر روز ۱۲ شب و ۱۲ ظهر ساخته می‌شود)
+#   sudo tazmin-backup-link        نشان دادن لینک
+#   sudo tazmin-backup-link now    همین الان یک بستهٔ تازه بساز
+#   sudo tazmin-backup-link new    لینک تازه (لینک قبلی باطل می‌شود)
+[ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+A=/var/www/tazmin/tazmin_app
+if [ "${1:-}" = now ]; then echo "… ساخت بستهٔ کامل (چند دقیقه)"; runuser -u www-data -- nice -n 10 php "$A/cron.php" pkg; fi
+runuser -u www-data -- php "$A/hosts.php" bk-link "${1:-}"
+BL
+chmod 755 /usr/local/bin/tazmin-backup-link
 cat > /usr/local/bin/tazmin-backup-test <<'BT'
 #!/usr/bin/env bash
 # آزمایش کامل پشتیبان‌ها بدون هیچ تغییری روی سرور:

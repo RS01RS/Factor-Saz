@@ -150,5 +150,34 @@ KT=$(php -r '$k=$argv[1]; $m=["l"=>"1","I"=>"l","1"=>"I","O"=>"0","0"=>"O","S"=>
 OUT=$(printf '\n\n%s\n' "$KT" | php "$A/restore_bale.php" verify 2>&1) || { echo "$OUT"; echo "::error::verify typo fix"; exit 1; }
 echo "$OUT" | grep -q "خودکار درست شد" || { echo "$OUT" | head -3; echo "::error::typo not detected"; }
 kill $R1 $RM 2>/dev/null; unset TZ_BALE_API; echo "✓ backup test (no changes)"
+# بستهٔ کامل دو بار در روز + لینک مستقیم + بازیابی از فایل‌ها
+cnt(){ php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];'; }
+php "$A/cron.php" pkg quiet | grep -q '"ok":true' || { echo "::error::pkg build"; exit 1; }
+SEC=$(php -r 'require "'"$A"'/bootstrap.php"; require_once "'"$A"'/lib/balebk.php"; echo pkg_secret();')
+curl -s "http://127.0.0.1:$P/v1/bkdl/$SEC/list" | grep -q 'tazmin-backup-' || { echo "::error::pkg list"; exit 1; }
+[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P/v1/bkdl/0000$SEC")" = 404 ] || { echo "::error::pkg wrong secret"; exit 1; }
+PD=$(mktemp -d); curl -s -o "$PD/x.zip" -D "$PD/h" "http://127.0.0.1:$P/v1/bkdl/$SEC"; grep -qi 'filename="tazmin-backup-' "$PD/h" || { echo "::error::pkg download"; exit 1; }
+mv "$PD/x.zip" "$PD/$(grep -oi 'tazmin-backup-[0-9-]*\.zip' "$PD/h" | head -1)"; unzip -l "$PD"/tazmin-backup-*.zip | grep -q '2-data/data.tzp' || { echo "::error::pkg layout"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; App::q("DELETE FROM ws_docs WHERE ws_id=9");'
+printf '\n\n%s\n' "$K12" | php "$A/restore_bale.php" files "$PD" >/tmp/rf.log 2>&1 || { cat /tmp/rf.log; echo "::error::restore files (pkg)"; exit 1; }
+[ "$(cnt)" = 4 ] || { cat /tmp/rf.log; echo "::error::restore files (pkg) incomplete $(cnt)"; exit 1; }
+NB="$(php -r 'echo sys_get_temp_dir();')/mockbale/named"; ls "$NB"/tz-M-cust-*.tzp >/dev/null 2>&1 || { echo "::error::mock named"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; App::q("DELETE FROM ws_docs WHERE ws_id=9");'
+printf '\n\n%s\n' "$K12" | php "$A/restore_bale.php" files "$NB" >/tmp/rf2.log 2>&1 || { cat /tmp/rf2.log; echo "::error::restore files (bale)"; exit 1; }
+[ "$(cnt)" -ge 2 ] || { cat /tmp/rf2.log; echo "::error::restore files (bale) incomplete $(cnt)"; exit 1; }
+echo "✓ twice-daily package + direct link + restore from files"
+# بدون بله: اتصال دوباره به هاست ذخیره روی «سرور تازه» با اثبات کلید و بازیابی
+php -S 127.0.0.1:8095 -t $HT/h1/public_html >/dev/null 2>&1 & R1=$!; sleep 1
+php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO ws_docs (ws_id,col,rid,data,rev,by_user,deleted,updated) VALUES (9,\"inv\",\"bk5\",\"D5\",5,1,0,?)",[time()+5]);'; sleep 1
+php "$A/cron.php" hostsync | grep -q '"ok":true' || { echo "::error::hostsync before adopt"; exit 1; }
+php -r 'require "'"$A"'/bootstrap.php"; var_export(hosts_cfg_push());' | grep -q true || { echo "::error::cfg push"; exit 1; }
+N0=$(cnt); mv "$A/storage/hosts.enc" /tmp/hosts.enc.bak; php -r 'require "'"$A"'/bootstrap.php"; App::q("DELETE FROM ws_docs WHERE ws_id=9");'
+touch $HT/h1/public_html/abcdefgh12341/index.php
+printf '\n%s|%s\n%s\n' "http://127.0.0.1:8095" "abcdefgh12341" "AAAA${KEY:4:40}" | TZ_HOSTS_TEST=1 php "$A/restore_bale.php" hostonly >/dev/null 2>&1 && { echo "::error::adopt with wrong key"; exit 1; }
+printf '\n%s|%s\n%s\n' "http://127.0.0.1:8095" "abcdefgh12341" "$K12" | TZ_HOSTS_TEST=1 php "$A/restore_bale.php" hostonly >/tmp/ho.log 2>&1 || { cat /tmp/ho.log; echo "::error::hostonly restore"; exit 1; }
+[ "$(cnt)" = "$N0" ] || { cat /tmp/ho.log; echo "::error::hostonly incomplete $(cnt)/$N0"; exit 1; }
+grep -rqs "'pk'" $HT/h1 || { echo "::error::receiver has no pk (challenge untested)"; exit 1; }
+php "$A/cron.php" hostsync | grep -q '"ok":true' || { echo "::error::hostsync after adopt"; exit 1; }
+kill $R1 2>/dev/null; echo "✓ restore from storage host without Bale (key proof)"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"
