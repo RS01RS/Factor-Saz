@@ -463,6 +463,7 @@ cat > /usr/local/bin/tazmin-hosts <<'HS'
 #   sudo tazmin-hosts monitor     هاست نگهبان: اگر سرور اصلی قطع شد در بله خبر می‌دهد
 #   sudo tazmin-hosts status      وضعیت هر دو (بدون نمایش نشانی‌ها)
 #   sudo tazmin-hosts monitor-bot عوض کردن بات بلهٔ هشدار نگهبان
+#   sudo tazmin-hosts cron        دستور Cron Job هر دو هاست را نشان می‌دهد
 #   sudo tazmin-hosts backup-now  همین الان پشتیبان بگیر و بفرست
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
@@ -487,9 +488,10 @@ case "${1:-}" in
 backup|monitor) setup "$1";;
 backup-now) echo "… پشتیبان‌گیری و ارسال (چند دقیقه)"; runuser -u www-data -- php "$A/cron.php" offsite-now >/dev/null 2>&1 && echo "✓ فرستاده شد" || echo "✗ ارسال نشد؛ بزن: sudo tazmin-hosts status";;
 status) H status;;
+cron) H cron;;
 monitor-bot) T=$(ask "توکن بات هشدار (دیده نمی‌شود): "); printf '%s\n' "$T" | H bot-who || { unset T; exit 1; }; read -rp "این خودت هستی؟ (y/n) " OK; [ "$OK" = y ] || { echo "لغو شد. در بله بات را Start کن و دوباره بزن."; unset T; exit 1; }; read -rp "همهٔ خبرهای مدیریتی (مشتری تازه، پرداخت، پاک‌سازی، هشدارها) هم فقط با همین بات بیاید؟ (y/n) " AD; printf '%s\n%s\n' "$T" "$AD" | H monitor-bot; unset T;;
 diag) F=$(ask "نام پوشه روی هاست (دیده نمی‌شود): "); D=$(ask "دامنهٔ همان هاست (دیده نمی‌شود): "); printf '%s\n%s\n' "$D" "$F" | H diag; unset D F;;
-*) sed -n '2,7p' "$0" | sed 's/^# \?//';;
+*) sed -n '2,8p' "$0" | sed 's/^# \?//';;
 esac
 HS
 chmod 755 /usr/local/bin/tazmin-hosts
