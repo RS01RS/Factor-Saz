@@ -144,6 +144,11 @@ OUT=$(printf '\n\n%s\n' "$KEY" | php "$A/restore_bale.php" verify 2>&1) || { ech
 echo "$OUT" | grep -q "آزمایش کامل قبول شد" || { echo "$OUT"; echo "::error::verify msg"; exit 1; }
 [ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];')" = 4 ] || { echo "::error::verify changed data"; exit 1; }
 printf '\n\n%s\n' "AAAA$KEY" | php "$A/restore_bale.php" verify >/dev/null 2>&1 && { echo "::error::verify wrong key"; exit 1; }
+K12="1) ${KEY:0:22}|2) ${KEY:22:22}"
+printf '\n\n%s\n' "$K12" | php "$A/restore_bale.php" verify >/dev/null 2>&1 || { echo "::error::verify key pieces"; exit 1; }
+KT=$(php -r '$k=$argv[1]; $m=["l"=>"1","I"=>"l","1"=>"I","O"=>"0","0"=>"O","S"=>"5","5"=>"S","B"=>"8","8"=>"B","Z"=>"2","2"=>"Z","c"=>"C","C"=>"c","k"=>"K","K"=>"k","x"=>"X","X"=>"x"]; $n=0; for($i=0;$i<43&&$n<2;$i++) if(isset($m[$k[$i]])){$k[$i]=$m[$k[$i]];$n++;} echo substr($k,0,22),"|",substr($k,22,22);' "$KEY")
+OUT=$(printf '\n\n%s\n' "$KT" | php "$A/restore_bale.php" verify 2>&1) || { echo "$OUT"; echo "::error::verify typo fix"; exit 1; }
+echo "$OUT" | grep -q "خودکار درست شد" || { echo "$OUT" | head -3; echo "::error::typo not detected"; }
 kill $R1 $RM 2>/dev/null; unset TZ_BALE_API; echo "✓ backup test (no changes)"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"

@@ -441,7 +441,8 @@ A=/var/www/tazmin/tazmin_app
 if [ "${1:-}" != site ]; then echo "⚠️ همهٔ اطلاعات فعلی این سرور با پشتیبان جایگزین می‌شود."; read -rp "ادامه؟ (yes) " OK; [ "$OK" = yes ] || exit 1; fi
 read -rsp "توکن بات مدیر (دیده نمی‌شود): " T; echo
 read -rp "کد بازیابی (از آخرین پیام بات): " C
-read -rsp "کلید بازیابی روی کاغذ، همهٔ تکه‌ها پشت سر هم (دیده نمی‌شود): " K; echo
+echo "کلید بازیابی روی کاغذ: فقط تکهٔ ۱ و تکهٔ ۲ لازم است، بدون شماره و پرانتز (تایپ دیده نمی‌شود)."
+read -rsp "  تکهٔ ۱: " K1; echo; read -rsp "  تکهٔ ۲: " K2; echo; K="$K1|$K2"; unset K1 K2
 [ "${1:-}" = site ] && { printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php" site; R=$?; unset T K; exit $R; }
 systemctl stop cron 2>/dev/null
 printf '%s\n%s\n%s\n' "$T" "$C" "$K" | php "$A/restore_bale.php"; R=$?
@@ -465,7 +466,8 @@ A=/var/www/tazmin/tazmin_app
 echo "این آزمایش چیزی را عوض یا پاک نمی‌کند. (توکن و کد را خالی بگذاری، از همین سرور برداشته می‌شود)"
 read -rsp "توکن بات مدیر (Enter = خودکار): " T; echo
 read -rp "کد بازیابی (Enter = آخرین کد): " C
-read -rsp "کلید بازیابی روی کاغذ، همهٔ تکه‌ها پشت سر هم (دیده نمی‌شود): " K; echo
+echo "کلید بازیابی روی کاغذ: فقط تکهٔ ۱ و تکهٔ ۲ لازم است، بدون شماره و پرانتز (تایپ دیده نمی‌شود)."
+read -rsp "  تکهٔ ۱: " K1; echo; read -rsp "  تکهٔ ۲: " K2; echo; K="$K1|$K2"; unset K1 K2
 printf '%s\n%s\n%s\n' "$T" "$C" "$K" | nice -n 10 php "$A/restore_bale.php" verify; R=$?
 unset T K; exit $R
 BT
