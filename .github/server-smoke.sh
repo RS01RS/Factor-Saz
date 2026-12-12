@@ -136,5 +136,14 @@ php -r 'require "'"$A"'/bootstrap.php"; App::q("DELETE FROM ws_docs WHERE ws_id=
 printf '\n\n%s\n' "$KEY" | php "$A/restore_bale.php" host >/dev/null || { echo "::error::host restore"; exit 1; }
 [ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];')" = 3 ] || { echo "::error::host restore incomplete"; exit 1; }
 kill $R1 2>/dev/null; echo "✓ 5-minute host sync + restore"
+# آزمایش بدون تغییر (tazmin-backup-test)
+php -S 127.0.0.1:8099 "$MB" >/dev/null 2>&1 & RM=$!; sleep 1; export TZ_BALE_API=http://127.0.0.1:8099
+php -S 127.0.0.1:8095 -t $HT/h1/public_html >/dev/null 2>&1 & R1=$!; sleep 1
+php -r 'require "'"$A"'/bootstrap.php"; App::q("INSERT INTO ws_docs (ws_id,col,rid,data,rev,by_user,deleted,updated) VALUES (9,\"inv\",\"bk4\",\"D4\",4,1,0,?)",[time()]);'
+OUT=$(printf '\n\n%s\n' "$KEY" | php "$A/restore_bale.php" verify 2>&1) || { echo "$OUT"; echo "::error::backup verify"; exit 1; }
+echo "$OUT" | grep -q "آزمایش کامل قبول شد" || { echo "$OUT"; echo "::error::verify msg"; exit 1; }
+[ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9")["c"];')" = 4 ] || { echo "::error::verify changed data"; exit 1; }
+printf '\n\n%s\n' "AAAA$KEY" | php "$A/restore_bale.php" verify >/dev/null 2>&1 && { echo "::error::verify wrong key"; exit 1; }
+kill $R1 $RM 2>/dev/null; unset TZ_BALE_API; echo "✓ backup test (no changes)"
 if grep -E "PHP (Fatal|Parse|Warning|Deprecated)" /tmp/php-api.log /tmp/php-adm.log | grep -v "JIT"; then echo "::error::PHP errors in log"; exit 1; fi
 echo "server smoke OK"

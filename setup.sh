@@ -456,6 +456,20 @@ systemctl start cron 2>/dev/null; systemctl reload php*-fpm 2>/dev/null
 exit $R
 RB
 chmod 755 /usr/local/bin/tazmin-restore-bale
+cat > /usr/local/bin/tazmin-backup-test <<'BT'
+#!/usr/bin/env bash
+# آزمایش کامل پشتیبان‌ها بدون هیچ تغییری روی سرور:
+# همهٔ پشتیبان‌های بله و هاست ذخیره دانلود، با کلید روی کاغذ رمزگشایی و شمرده می‌شوند.
+[ "$(id -u)" = 0 ] || { echo "با sudo اجرا کن"; exit 1; }
+A=/var/www/tazmin/tazmin_app
+echo "این آزمایش چیزی را عوض یا پاک نمی‌کند. (توکن و کد را خالی بگذاری، از همین سرور برداشته می‌شود)"
+read -rsp "توکن بات مدیر (Enter = خودکار): " T; echo
+read -rp "کد بازیابی (Enter = آخرین کد): " C
+read -rsp "کلید بازیابی روی کاغذ، همهٔ تکه‌ها پشت سر هم (دیده نمی‌شود): " K; echo
+printf '%s\n%s\n%s\n' "$T" "$C" "$K" | nice -n 10 php "$A/restore_bale.php" verify; R=$?
+unset T K; exit $R
+BT
+chmod 755 /usr/local/bin/tazmin-backup-test
 cat > /usr/local/bin/tazmin-hosts <<'HS'
 #!/usr/bin/env bash
 # دو هاست کمکی (cPanel) — نشانی‌ها پنهان وارد و فقط رمزشده ذخیره می‌شوند:
