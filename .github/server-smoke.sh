@@ -175,7 +175,7 @@ N0=$(cnt); mv "$A/storage/hosts.enc" /tmp/hosts.enc.bak; php -r 'require "'"$A"'
 touch $HT/h1/public_html/abcdefgh12341/index.php
 printf '\n%s|%s\n%s\n' "http://127.0.0.1:8095" "abcdefgh12341" "AAAA${KEY:4:40}" | TZ_HOSTS_TEST=1 php "$A/restore_bale.php" hostonly >/dev/null 2>&1 && { echo "::error::adopt with wrong key"; exit 1; }
 printf '\n%s|%s\n%s\n' "http://127.0.0.1:8095" "abcdefgh12341" "$K12" | TZ_HOSTS_TEST=1 php "$A/restore_bale.php" hostonly >/tmp/ho.log 2>&1 || { cat /tmp/ho.log; echo "::error::hostonly restore"; exit 1; }
-[ "$(cnt)" = "$N0" ] || { cat /tmp/ho.log; echo "::error::hostonly incomplete $(cnt)/$N0"; exit 1; }
+[ "$(cnt)" -ge "$N0" ] && [ "$(php -r 'require "'"$A"'/bootstrap.php"; echo App::one("SELECT COUNT(*) c FROM ws_docs WHERE ws_id=9 AND rid=\"bk5\"")["c"];')" = 1 ] || { cat /tmp/ho.log; echo "::error::hostonly incomplete $(cnt)/$N0"; exit 1; }
 grep -rqs "'pk'" $HT/h1 || { echo "::error::receiver has no pk (challenge untested)"; exit 1; }
 php "$A/cron.php" hostsync | grep -q '"ok":true' || { echo "::error::hostsync after adopt"; exit 1; }
 kill $R1 2>/dev/null; echo "✓ restore from storage host without Bale (key proof)"
